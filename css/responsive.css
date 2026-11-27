@@ -1,0 +1,92 @@
+/* Mobile layout overrides. Kept separate so the desktop dashboard remains unchanged. */
+html,body{max-width:100%;overflow-x:hidden}
+main,main>*,.grid>*,.charts>*,.card,.report-section,.panel{min-width:0}
+.scroll,.table-scroll{max-width:100%;overscroll-behavior-inline:contain;-webkit-overflow-scrolling:touch}
+.nav-toggle{display:none}
+.transaction-detail-filters{display:grid;gap:13px;padding-top:13px;border-top:1px solid #dfe7eb}
+.transaction-select-filters{display:grid;grid-template-columns:repeat(2,minmax(0,240px));gap:12px;margin-left:102px}
+.transaction-select-filters label{font-size:11px;font-weight:700;color:#617480;text-transform:uppercase;letter-spacing:.08em}
+.transaction-select-filters select{margin:5px 0 0;background:#fff;color:#263f4c;text-transform:none;letter-spacing:normal}
+.transaction-type-filter [data-transaction-type][aria-pressed="true"]{border-color:#087c62;background:#087c62;color:#fff}
+
+@media(max-width:850px){
+  aside{padding-top:max(12px,env(safe-area-inset-top));padding-right:max(12px,env(safe-area-inset-right));padding-left:max(12px,env(safe-area-inset-left));box-shadow:0 5px 18px #0a222d24}
+  .mobile-nav-head{display:flex;align-items:center;justify-content:space-between;gap:16px}
+  .brand{margin:0 4px;font-size:20px;line-height:1.2}
+  .nav-toggle{display:grid;place-items:center;width:44px;height:44px;padding:0;border:1px solid #36515f;border-radius:8px;background:#183b4b;color:#fff;touch-action:manipulation}
+  .nav-toggle span,.nav-toggle span::before,.nav-toggle span::after{display:block;width:20px;height:2px;border-radius:2px;background:currentColor;transition:transform .18s ease,opacity .18s ease}
+  .nav-toggle span{position:relative}
+  .nav-toggle span::before,.nav-toggle span::after{content:"";position:absolute;left:0}
+  .nav-toggle span::before{top:-6px}
+  .nav-toggle span::after{top:6px}
+  .nav-toggle[aria-expanded="true"] span{background:transparent}
+  .nav-toggle[aria-expanded="true"] span::before{top:0;transform:rotate(45deg)}
+  .nav-toggle[aria-expanded="true"] span::after{top:0;transform:rotate(-45deg)}
+  nav{display:none;width:100%;padding:10px 0 4px}
+  aside.nav-open nav{display:block}
+  nav button{display:block;width:100%;min-height:44px;margin:3px 0;padding:10px 13px;touch-action:manipulation}
+  nav button:hover{transform:none}
+  main{width:100%;padding:22px max(14px,env(safe-area-inset-right)) calc(42px + env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+  main>header{align-items:flex-start;margin-bottom:20px;padding-bottom:18px}
+  h1{font-size:clamp(26px,8vw,34px)}
+  .charts,.grid{width:100%}
+  .charts>.card{min-height:0}
+  .card{max-width:100%;padding:17px 15px}
+  #metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #metrics .card{min-height:126px;padding:15px}
+  #metrics .value{font-size:clamp(19px,6vw,25px);line-height:1.15}
+  .scroll{position:relative;overflow-x:auto}
+  th,td{padding:12px 11px}
+  input,select,button{font-size:16px}
+  .primary,#clearPrices,#clearImports{min-height:44px}
+  input,select{min-height:44px}
+  .chart-tooltip{display:none!important}
+}
+
+@media(max-width:760px){
+  .report-section{margin-bottom:30px;scroll-margin-top:112px}
+  .section-head{gap:12px}
+  .section-head h2{font-size:22px}
+  .performance-cards,.relative-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .metric-card{padding:15px 14px}
+  .metric-card strong,.relative-metrics .metric-card strong{font-size:21px}
+  .terminal-section{margin-inline:-2px;padding:16px 10px}
+  .exact-terminal{border-radius:9px}
+  .exact-terminal .terminal-top{padding:18px 14px 10px}
+  .exact-terminal .nav-value{font-size:25px}
+  .exact-terminal .chart-controls{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:10px 14px 4px}
+  .exact-terminal .chart-controls label{grid-column:1/-1}
+  .exact-terminal .chart-controls select{width:100%;min-height:40px;margin-top:5px}
+  .exact-terminal .chart-controls button{min-width:0;min-height:38px;padding:7px 4px}
+  .exact-terminal .chart-controls>span{grid-column:1/-1}
+  .exact-terminal .indicator-head{align-items:flex-start;flex-direction:column;padding:13px 14px 4px}
+  .exact-terminal .legend{flex-wrap:wrap;gap:6px 14px;padding:7px 14px 10px}
+  .exact-terminal .plot-frame{overflow-x:auto;padding:0 6px 8px}
+  .exact-terminal .interactive-plot{min-width:520px}
+  .exact-terminal .terminal-footer{padding:13px 14px 18px}
+  .calendar-svg{min-width:620px}
+  .exact-panel>.plot-frame{overflow-x:auto}
+  .dividend-hero,.warnings-hero{grid-template-columns:1fr;align-items:start;gap:10px;padding:20px 17px}
+  .dividend-hero>div,.warnings-hero>div{grid-row:auto}
+  .dividend-hero>strong,.warnings-hero>strong,.dividend-hero>span:last-child,.warnings-hero>span:last-child{text-align:left}
+  .dividend-hero h2,.warnings-hero h2{font-size:23px}
+  .dividend-hero>strong,.warnings-hero>strong{font-size:30px}
+  .cash-bubble-head{align-items:flex-start;flex-direction:column;gap:5px}
+  .home-kpis,.dividend-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .transaction-select-filters{grid-template-columns:1fr;margin-left:0}
+}
+
+@media(max-width:520px){
+  .charthead{align-items:flex-start;gap:8px}
+  .donut{width:160px;height:160px;margin:24px auto 20px}
+  .donut:after{width:112px;height:112px}
+  .plotlegend{gap:8px 12px;font-size:12px}
+  .panel-head{padding:16px 14px 9px}
+  .table-scroll{padding-inline:10px}
+  .unit-note{padding-inline:14px}
+}
+
+@media(max-width:350px){
+  #metrics,.performance-cards,.relative-metrics,.home-kpis,.dividend-summary{grid-template-columns:1fr}
+  .exact-terminal .chart-controls{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
