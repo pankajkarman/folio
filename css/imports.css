@@ -1,5 +1,9 @@
 #brokerImports{display:grid;gap:18px}
 #brokerImports[hidden]{display:none}
+#commitImport{display:none}
+#brokerImports>#warnings{display:grid;gap:16px;margin-top:2px}
+#brokerImports>#warnings[hidden]{display:none}
+#brokerImports>#warnings .warnings-list,#brokerImports>#warnings .warning-method{margin-top:0}
 .import-card{padding:24px}
 .import-card-head,.loaded-files-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:8px}
 .import-card-head h2,.loaded-files-head h2{margin:3px 0 0}
