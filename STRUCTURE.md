@@ -15,6 +15,7 @@ Stylesheets load in the order listed above. Later files intentionally override e
 ## JavaScript
 
 - `js/app.js` — imports, parsing, portfolio reconstruction, storage, navigation, account filters, holdings, dividends, transactions, warnings, and the main refresh pipeline.
+- `js/portfolio-flows.js` — classifies external flows and cross-account cash or position transfers for TWR and MWR.
 - `js/performance-charts.js` — benchmark-relative metrics and the Bollinger, MACD, RSI, and linked technical-chart behavior.
 
 The scripts load at the end of the document in the order listed above. Keep that order because the chart layer extends functions defined by the main application.

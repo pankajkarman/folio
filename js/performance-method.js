@@ -14,6 +14,7 @@
 
   const externalFlows = () => {
     const records = scopedRecords();
+    if (window.portfolioFlowTools) return window.portfolioFlowTools.analyze(records).externalFlows;
     const fxHistory = new Map();
     records.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach(record => {
       const currency = String(record.currency || record.fields?.fromCurrency || '').toUpperCase();
@@ -132,7 +133,7 @@
     const monthlyPanel = monthly?.querySelector('.exact-panel');
     if (monthlyPanel) monthlyPanel.innerHTML = exactMonthlyReturns({...analytics,pr:monthlyReturns});
     const monthlyNote = monthly?.querySelector('.panel-head p');
-    if (monthlyNote) monthlyNote.textContent = returnMethod === 'twr' ? 'Time-weighted returns exclude deposits and withdrawals from performance.' : 'Money-weighted returns use Modified Dietz and reflect the timing and size of external cash flows.';
+    if (monthlyNote) monthlyNote.textContent = returnMethod === 'twr' ? 'Time-weighted returns neutralize contributions, withdrawals, and transfers between portfolio accounts.' : 'Money-weighted returns use Modified Dietz with external cash flows; matched internal account transfers are excluded.';
 
     const terminal = find('Portfolio chart');
     const frames = terminal?.querySelectorAll('.exact-terminal .plot-frame');
@@ -163,7 +164,7 @@
     if (worst) {
       worst.innerHTML = `<article class="panel exact-panel">${exactWorstDrawdowns({...analytics,performance})}</article>`;
       const description = worst.querySelector('.panel-head p');
-      if (description) description.textContent = returnMethod === 'twr' ? 'Cash-flow-adjusted time-weighted drawdowns.' : 'Money-weighted drawdowns based on the Modified Dietz performance index.';
+      if (description) description.textContent = returnMethod === 'twr' ? 'Time-weighted drawdowns adjusted for external flows and account transfers.' : 'Money-weighted drawdowns based on external cash flows in the Modified Dietz performance index.';
     }
   };
 

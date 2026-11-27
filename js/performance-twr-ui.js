@@ -50,7 +50,7 @@
 
     const monthlyNote = monthly?.querySelector('.panel-head p');
     if (monthlyNote) {
-      monthlyNote.textContent = 'Cash-flow-adjusted time-weighted returns. The latest month may be partial; deposits and withdrawals are excluded from performance.';
+      monthlyNote.textContent = 'Cash-flow-adjusted time-weighted returns. The latest month may be partial; contributions, withdrawals, and account transfers are neutralized.';
     }
 
     syncOverviewPerformance();
