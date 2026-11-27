@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="css/base.css">
 <link rel="stylesheet" href="css/dashboard.css">
 <link rel="stylesheet" href="css/features.css">
+<link rel="stylesheet" href="css/imports.css">
 <link rel="stylesheet" href="css/responsive.css">
 </head>
 <body>
@@ -123,20 +124,35 @@
 <div id="analytics" hidden>
 </div>
 <section id="brokerImports" hidden>
-<div class="card ac">
-<h2>Historical data (local CSV)</h2>
-<p>Stooq Date,Open,High,Low,Close,Volume or Date,Close. Enter ^GSPC for benchmark, a holding symbol for prices, or FX:USD for EUR per USD. NAV CSV: Date,Close (EUR total account NAV). Benchmark prices must be EUR-converted for currency-matched comparison.</p>
+<div class="card import-card ac">
+<div class="import-card-head">
+<div>
+<span class="eyebrow">Optional</span>
+<h2>Market &amp; NAV history</h2>
+</div>
+</div>
+<p class="import-lead">Add a dated price series for valuations, benchmarks, or performance charts.</p>
 <label>Series <input id="seriesKey" value="^GSPC">
 </label>
 <input id="priceFile" type="file" accept=".csv">
 <p id="priceStatus">
 </p>
-<button id="clearPrices">Clear historical data</button>
+<details class="import-help">
+<summary>CSV requirements</summary>
+<p>Use <strong>Date,Close</strong> or a Stooq OHLC file. Series examples: <strong>^GSPC</strong>, a holding symbol, <strong>FX:USD</strong>, or <strong>NAV</strong>. Convert benchmark prices to EUR before import.</p>
+</details>
+<button class="secondary-action" id="clearPrices">Clear price history</button>
 </div>
-<div class="card">
+<div class="card import-card">
+<div class="import-card-head">
+<div>
+<span class="eyebrow">Statements</span>
 <h2>Import broker statements</h2>
-<p>Local CSV / IBKR XML import · use a redacted export or sample statement. No broker login required.</p>
-<p>IBKR: Activity Statement CSV or flat Flex Query CSV or Activity Flex XML. eToro: export the account activity worksheet as CSV from your statement workbook. PDF and XLSX are not supported in this version.</p>
+</div>
+<span class="local-badge">Stored locally</span>
+</div>
+<p class="import-lead">IBKR CSV/XML or eToro CSV. Select multiple statements to combine years.</p>
+<div class="import-fields">
 <label>Broker <select id="broker">
 <option>IBKR</option>
 <option>eToro</option>
@@ -144,8 +160,11 @@
 </label>
 <label>Statement file <input id="statementFile" type="file" accept=".csv,.xml,text/csv,application/xml,text/xml">
 </label>
+</div>
 <p id="importStatus" role="status">Choose a statement to preview.</p>
 <button class="primary" id="commitImport" disabled>Save imported records</button>
+<details class="import-preview">
+<summary>Preview recognized records</summary>
 <div class="scroll">
 <table>
 <thead>
@@ -163,6 +182,20 @@
 <tbody id="previewRows">
 </tbody>
 </table>
+</div>
+</details>
+</div>
+<div class="card import-card loaded-files-card">
+<div class="loaded-files-head">
+<div>
+<span class="eyebrow">Active data</span>
+<h2>Loaded files</h2>
+</div>
+<span class="loaded-file-count" id="loadedFileCount">0 files</span>
+</div>
+<div id="loadedFiles" class="loaded-files" aria-live="polite"></div>
+<div class="loaded-files-actions">
+<button class="danger-action" id="unloadAllImports" type="button">Unload all broker data</button>
 </div>
 </div>
 <div class="card ac">
@@ -207,6 +240,8 @@
 <script src="js/date-formatting.js">
 </script>
 <script src="js/import-layout-guard.js">
+</script>
+<script src="js/broker-imports-ui.js">
 </script>
 </body>
 </html>
