@@ -1,5 +1,5 @@
 (() => {
-  let returnMethod = 'twr';
+  let returnMethod = 'mwr';
   const previousRender = renderAnalyticsExperience;
 
   const scopedRecords = () => {
@@ -68,11 +68,57 @@
     return denominator ? (values[endIndex] - values[startIndex] - netFlow) / denominator : NaN;
   };
 
+  const moneyWeightedReturn = (dates, values, flows, startIndex, endIndex) => {
+    if (endIndex <= startIndex || !Number.isFinite(values[startIndex]) || !Number.isFinite(values[endIndex])) return NaN;
+    const startDate = dates[startIndex];
+    const endDate = dates[endIndex];
+    const startTime = Date.parse(startDate);
+    const endTime = Date.parse(endDate);
+    const years = (endTime - startTime) / 31557600000;
+    if (!(years > 0) || !(values[startIndex] > 0) || !(values[endIndex] >= 0)) return NaN;
+
+    const cashFlows = new Map([[startDate, -values[startIndex]], [endDate, values[endIndex]]]);
+    flows
+      .filter(flow => flow.date > startDate && flow.date <= endDate && Number.isFinite(flow.amount))
+      .forEach(flow => cashFlows.set(flow.date, (cashFlows.get(flow.date) || 0) - flow.amount));
+    const entries = [...cashFlows].sort(([a], [b]) => a.localeCompare(b));
+    const valueAt = rate => entries.reduce((total, [date, amount]) => {
+      const elapsed = (Date.parse(date) - startTime) / 31557600000;
+      return total + amount / (1 + rate) ** elapsed;
+    }, 0);
+
+    let low = -.999999;
+    let high = 1;
+    let lowValue = valueAt(low);
+    let highValue = valueAt(high);
+    while (Number.isFinite(highValue) && Math.sign(lowValue) === Math.sign(highValue) && high < 1e7) {
+      high = high * 2 + 1;
+      highValue = valueAt(high);
+    }
+    if (!Number.isFinite(lowValue) || !Number.isFinite(highValue) || Math.sign(lowValue) === Math.sign(highValue)) {
+      return modifiedDietz(dates, values, flows, startIndex, endIndex);
+    }
+    for (let iteration = 0; iteration < 120; iteration += 1) {
+      const middle = (low + high) / 2;
+      const middleValue = valueAt(middle);
+      if (Math.sign(lowValue) === Math.sign(middleValue)) {
+        low = middle;
+        lowValue = middleValue;
+      } else {
+        high = middle;
+      }
+    }
+    const annualized = (low + high) / 2;
+    return annualized > -1 ? Math.expm1(Math.log1p(annualized) * years) : NaN;
+  };
+
   const mwrModel = analytics => {
-    const flows = externalFlows();
     const dates = analytics.dates;
     const values = analytics.portfolio;
-    const performance = values.map((_, index) => index ? 100 * (1 + modifiedDietz(dates, values, flows, 0, index)) : 100);
+    const flows = dates.length
+      ? externalFlows().filter(flow => flow.date > dates[0] && flow.date <= dates.at(-1))
+      : [];
+    const performance = values.map((_, index) => index ? 100 * (1 + moneyWeightedReturn(dates, values, flows, 0, index)) : 100);
     const returns = performance.slice(1).map((value, index) => value / performance[index] - 1);
     const monthlyReturns = Array(returns.length).fill(0);
     const monthIntervals = new Map();
@@ -84,9 +130,26 @@
     monthIntervals.forEach(intervals => {
       const first = intervals[0];
       const last = intervals.at(-1);
-      monthlyReturns[last] = modifiedDietz(dates, values, flows, first, last + 1);
+      monthlyReturns[last] = moneyWeightedReturn(dates, values, flows, first, last + 1);
     });
-    return {performance, returns, monthlyReturns};
+    return {performance, returns, monthlyReturns, flowCount: flows.length};
+  };
+
+  const totalReturn = values => {
+    const finite = values.filter(Number.isFinite);
+    return finite.length > 1 && finite[0] !== 0 ? pct(finite.at(-1) / finite[0] - 1) : '—';
+  };
+
+  const syncOverviewPerformance = (analytics, performance) => {
+    const panel = document.querySelector('#performance .overview-risk-panel');
+    if (!panel) return;
+    const portfolioMetrics = comparisonMetrics(performance, analytics.dates);
+    const benchmarkMetrics = comparisonMetrics(analytics.bv, analytics.common);
+    const labels = ['CAGR', 'Annualized volatility', 'Sharpe ratio', 'Sortino ratio', 'Maximum drawdown', 'Wealth multiple'];
+    const rows = labels.map((label, index) => [label, portfolioMetrics[index], benchmarkMetrics[index]]);
+    rows.splice(1, 0, ['Total return', totalReturn(performance), totalReturn(analytics.bv)]);
+    const methodName = returnMethod === 'mwr' ? 'Money-weighted return · XIRR' : 'Cash-flow-adjusted TWR';
+    panel.innerHTML = `<div class="overview-risk-head"><div><span class="eyebrow">Risk summary</span><h2>Performance &amp; risk</h2></div><span class="badge">${methodName}</span></div>${table(['Metric', 'Portfolio', '^GSPC'], rows)}`;
   };
 
   const addMethodSelector = () => {
@@ -95,7 +158,7 @@
     if (!performanceSection) return;
     const selector = document.createElement('div');
     selector.className = 'return-method-selector';
-    selector.innerHTML = `<div><span class="eyebrow">Return methodology</span><strong>${returnMethod === 'twr' ? 'Time-weighted return' : 'Money-weighted return'}</strong></div><div class="periods" role="group" aria-label="Return methodology"><button type="button" data-return-method="twr" aria-pressed="${returnMethod === 'twr'}">TWR</button><button type="button" data-return-method="mwr" aria-pressed="${returnMethod === 'mwr'}">MWR</button></div>`;
+    selector.innerHTML = `<div><span class="eyebrow">Return methodology</span><strong>${returnMethod === 'twr' ? 'Time-weighted return' : 'Money-weighted return'}</strong><small data-return-method-status></small></div><div class="periods" role="group" aria-label="Return methodology"><button type="button" data-return-method="twr" aria-pressed="${returnMethod === 'twr'}">TWR</button><button type="button" data-return-method="mwr" aria-pressed="${returnMethod === 'mwr'}">MWR</button></div>`;
     const anchor = performanceSection.querySelector('.account-filter,.global-account-filter') || performanceSection.querySelector('.section-head');
     anchor?.after(selector);
     selector.querySelectorAll('button').forEach(button => button.onclick = () => {
@@ -113,15 +176,28 @@
     const monthlyReturns = returnMethod === 'twr' ? analytics.pr : mwr.monthlyReturns;
     const methodLabel = returnMethod.toUpperCase();
     addMethodSelector();
+    const methodStatus = document.querySelector('#analytics [data-return-method-status]');
+    if (methodStatus) methodStatus.textContent = returnMethod === 'mwr'
+      ? `${mwr.flowCount} recognized external cash ${mwr.flowCount === 1 ? 'flow' : 'flows'} · XIRR`
+      : 'External flows neutralized between valuation dates';
 
     const sections = [...document.querySelectorAll('#analytics .report-section')];
     const find = title => sections.find(section => section.querySelector('h2')?.textContent === title);
     const top = find('Performance');
-    const cards = top?.querySelectorAll('.performance-cards:first-of-type .metric-card strong');
+    const cards = top?.querySelectorAll('.performance-cards:first-of-type .metric-card');
     const metrics = comparisonMetrics(performance, analytics.dates);
-    const total = performance.length > 1 ? pct(performance.at(-1) / performance[0] - 1) : '—';
+    const total = totalReturn(performance);
     [metrics[0], metrics[1], metrics[2], metrics[4], total].forEach((value, index) => {
-      if (cards?.[index]) cards[index].textContent = value;
+      const card = cards?.[index];
+      if (!card) return;
+      const strong = card.querySelector('strong');
+      const context = card.querySelector('small');
+      if (strong) {
+        strong.textContent = value;
+        strong.classList.toggle('negative', String(value).startsWith('-'));
+        strong.classList.toggle('positive', !String(value).startsWith('-') && !['—', 'NaN'].includes(String(value)) && (index === 0 || index === 4));
+      }
+      if (context) context.textContent = `Portfolio · ${methodLabel} · selected period`;
     });
     const relativeMetrics = top?.querySelector('.relative-metrics');
     if (relativeMetrics) relativeMetrics.hidden = returnMethod === 'mwr';
@@ -133,7 +209,7 @@
     const monthlyPanel = monthly?.querySelector('.exact-panel');
     if (monthlyPanel) monthlyPanel.innerHTML = exactMonthlyReturns({...analytics,pr:monthlyReturns});
     const monthlyNote = monthly?.querySelector('.panel-head p');
-    if (monthlyNote) monthlyNote.textContent = returnMethod === 'twr' ? 'Time-weighted returns neutralize contributions, withdrawals, and transfers between portfolio accounts.' : 'Money-weighted returns use Modified Dietz with external cash flows; matched internal account transfers are excluded.';
+    if (monthlyNote) monthlyNote.textContent = returnMethod === 'twr' ? 'Time-weighted returns neutralize contributions, withdrawals, and transfers between portfolio accounts.' : 'Money-weighted returns use dated external cash flows and XIRR; matched internal account transfers are excluded.';
 
     const terminal = find('Portfolio chart');
     const frames = terminal?.querySelectorAll('.exact-terminal .plot-frame');
@@ -164,12 +240,14 @@
     if (worst) {
       worst.innerHTML = `<article class="panel exact-panel">${exactWorstDrawdowns({...analytics,performance})}</article>`;
       const description = worst.querySelector('.panel-head p');
-      if (description) description.textContent = returnMethod === 'twr' ? 'Time-weighted drawdowns adjusted for external flows and account transfers.' : 'Money-weighted drawdowns based on external cash flows in the Modified Dietz performance index.';
+      if (description) description.textContent = returnMethod === 'twr' ? 'Time-weighted drawdowns adjusted for external flows and account transfers.' : 'Money-weighted drawdowns based on the dated external-cash-flow XIRR index.';
     }
+
+    syncOverviewPerformance(analytics, performance);
   };
 
   const style = document.createElement('style');
-  style.textContent = '.return-method-selector{display:flex;align-items:center;justify-content:space-between;gap:18px;margin:0 0 18px;padding:14px 16px;border:1px solid #dfe7eb;border-radius:9px;background:#fff}.return-method-selector>div:first-child{display:flex;align-items:baseline;gap:10px}.return-method-selector strong{font-size:13px}.return-method-selector .periods{flex-wrap:nowrap}@media(max-width:600px){.return-method-selector{align-items:flex-start;flex-direction:column}.return-method-selector .periods{width:100%}.return-method-selector .periods button{flex:1}}';
+  style.textContent = '.return-method-selector{display:flex;align-items:center;justify-content:space-between;gap:18px;margin:0 0 18px;padding:14px 16px;border:1px solid #dfe7eb;border-radius:9px;background:#fff}.return-method-selector>div:first-child{display:grid;grid-template-columns:auto auto;align-items:baseline;gap:2px 10px}.return-method-selector strong{font-size:13px}.return-method-selector small{grid-column:1/-1;color:#71828c;font-size:11px}.return-method-selector .periods{flex-wrap:nowrap}@media(max-width:600px){.return-method-selector{align-items:flex-start;flex-direction:column}.return-method-selector .periods{width:100%}.return-method-selector .periods button{flex:1}}';
   document.head.append(style);
   renderAnalyticsExperience(analyticsRange);
 })();

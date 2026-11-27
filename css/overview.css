@@ -1,0 +1,52 @@
+#metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.portfolio-value-card .value {
+  margin-bottom: 4px;
+}
+
+.portfolio-pnl {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-bottom: 12px;
+  color: #dbe8e5;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.portfolio-pnl[data-sign="positive"] {
+  color: #52d6ae;
+}
+
+.portfolio-pnl[data-sign="negative"] {
+  color: #ff9f9f;
+}
+
+.portfolio-pnl-amount {
+  font-weight: 600;
+}
+
+.account-pnl-positive {
+  color: #087c62;
+  font-weight: 700;
+}
+
+.account-pnl-negative {
+  color: #bd4c56;
+  font-weight: 700;
+}
+
+@media (max-width: 850px) {
+  #metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  #metrics {
+    grid-template-columns: 1fr;
+  }
+}

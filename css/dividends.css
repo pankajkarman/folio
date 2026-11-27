@@ -1,0 +1,24 @@
+.dividend-view-controls{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:16px 0;padding:14px 16px;border:1px solid #dfe7eb;border-radius:10px;background:#f7f9fa}
+.dividend-view-controls>span{color:#617480;font-size:13px;font-weight:700}
+.dividend-view-buttons{display:flex;gap:6px;padding:3px;border-radius:8px;background:#e8eef1}
+.dividend-view-buttons button{min-height:38px;border:0;border-radius:6px;background:transparent;color:#526873;font-size:14px;font-weight:700;padding:8px 13px}
+.dividend-view-buttons button[aria-pressed="true"]{background:#102a38;color:#fff;box-shadow:0 3px 10px #102a3824}
+.dividend-heatmap-view{display:grid;gap:16px}
+.dividend-heatmap-view[hidden],[data-dividend-view="detailed"][hidden]{display:none}
+.dividend-heatmap-card{padding:0;overflow:hidden}
+.dividend-heatmap-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:20px 22px 12px}
+.dividend-heatmap-head h2{margin:0;font-size:18px}
+.dividend-heatmap-head p{margin:5px 0 0;color:#617480;font-size:13px}
+.dividend-currency-badge{flex:none;padding:6px 9px;border-radius:999px;background:#e5f3ee;color:#087c62;font-size:12px;font-weight:750}
+.dividend-heatmap-scroll{overflow-x:auto;padding:0 22px 20px}
+.dividend-heatmap{min-width:850px;border-collapse:separate;border-spacing:4px}
+.dividend-heatmap th,.dividend-heatmap td{border:0;text-align:center;padding:10px 8px;font-size:12px;white-space:nowrap}
+.dividend-heatmap thead th{background:#173b47;color:#fff}
+.dividend-heatmap thead th:first-child,.dividend-heatmap tbody th{position:sticky;left:0;z-index:2}
+.dividend-heatmap tbody th{background:#eef2f5;color:#243441;text-align:left}
+.dividend-heatmap td{border-radius:5px;background:rgba(8,124,98,var(--heat,0));color:var(--cell-color,#536b77);font-variant-numeric:tabular-nums}
+.dividend-heatmap td.empty{background:#f2f5f7;color:#9aa7ae}
+.dividend-heatmap td.year-total{font-weight:750;box-shadow:inset 0 0 0 1px #cbd8de}
+.dividend-heatmap-legend{display:flex;align-items:center;gap:8px;padding:0 22px 20px;color:#617480;font-size:12px}
+.dividend-heatmap-scale{width:110px;height:8px;border-radius:999px;background:linear-gradient(90deg,rgba(8,124,98,.08),rgba(8,124,98,.88))}
+@media(max-width:700px){.dividend-view-controls{align-items:flex-start;flex-direction:column}.dividend-view-buttons{width:100%}.dividend-view-buttons button{flex:1;padding-inline:8px}.dividend-heatmap-head{padding:17px 15px 10px}.dividend-heatmap-scroll{padding:0 10px 15px}.dividend-heatmap-legend{padding:0 15px 17px}}

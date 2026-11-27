@@ -4,6 +4,16 @@
 #brokerImports>#warnings{display:grid;gap:16px;margin-top:2px}
 #brokerImports>#warnings[hidden]{display:none}
 #brokerImports>#warnings .warnings-list,#brokerImports>#warnings .warning-method{margin-top:0}
+#brokerImports>#warnings .warnings-list{overflow:hidden;padding:0}
+#brokerImports>#warnings .warnings-list h2{margin:0;padding:19px 22px;border-bottom:1px solid #e4eaed;background:#f8fafb}
+#brokerImports>#warnings .warnings-list ul{display:grid;gap:0;margin:0;padding:0;list-style:none}
+#brokerImports>#warnings .warnings-list li{position:relative;margin:0;padding:15px 22px 15px 52px;border-bottom:1px solid #edf1f3;color:#405864;line-height:1.55}
+#brokerImports>#warnings .warnings-list li:last-child{border-bottom:0}
+#brokerImports>#warnings .warnings-list li::before{content:"!";position:absolute;top:14px;left:21px;display:grid;width:21px;height:21px;place-items:center;border-radius:50%;background:#fff1d6;color:#9a6500;font-size:12px;font-weight:800}
+#brokerImports>#warnings .warnings-list li.warning-clear::before{content:"✓";background:#e1f3ec;color:#087c62}
+#brokerImports>#warnings .warning-method{padding:20px 22px;border-left:0;background:#f8fafb}
+#brokerImports>#warnings .warning-method h2{margin-bottom:8px}
+#brokerImports>#warnings .warning-method p{margin:5px 0;color:#617480;font-size:13px}
 .import-card{padding:24px}
 .import-card-head,.loaded-files-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:8px}
 .import-card-head h2,.loaded-files-head h2{margin:3px 0 0}

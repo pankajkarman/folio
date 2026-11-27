@@ -85,6 +85,12 @@
 
   const groups = () => [...priceGroups(), ...brokerGroups()];
 
+  const formatWarnings = () => {
+    document.querySelectorAll('#brokerImports > #warnings .warnings-list li').forEach(item => {
+      item.classList.toggle('warning-clear', /^No\b/i.test(item.textContent.trim()));
+    });
+  };
+
   const persist = () => {
     if (imported.length) localStorage.setItem('folio-statements-v1', JSON.stringify(imported));
     else localStorage.removeItem('folio-statements-v1');
@@ -116,7 +122,10 @@
     const label = group.source || `${group.broker} legacy import`;
     if (!confirm(`Unload ${label}? Its ${group.records.length} records will be removed from this portfolio.`)) return;
     const key = group.key;
-    imported = imported.filter(record => groupKey(record) !== key);
+    const retained = imported.filter(record => groupKey(record) !== key);
+    // Preserve the shared array identity. Several refresh/account-filter layers
+    // retain a reference to it and could otherwise restore the unloaded rows.
+    imported.splice(0, imported.length, ...retained);
     updateAfterUnload(`${label} unloaded. ${imported.length} broker records remain in use.`);
   };
 
@@ -174,7 +183,7 @@
 
   unloadAll.addEventListener('click', () => {
     if (!imported.length || !confirm(`Unload all ${imported.length} broker records? Price history will be kept.`)) return;
-    imported = [];
+    imported.length = 0;
     updateAfterUnload('All broker data unloaded. Price history was kept.');
   });
 
@@ -197,7 +206,9 @@
   refresh = () => {
     previousRefresh();
     renderLoadedFiles();
+    formatWarnings();
   };
 
   renderLoadedFiles();
+  formatWarnings();
 })();

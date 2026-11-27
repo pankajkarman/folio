@@ -62,9 +62,8 @@
   const previousRefresh = refresh;
   refresh = () => {
     previousRefresh();
-    // Some import refresh paths rebuild the legacy analytics markup. Always finish
-    // with the current report renderer and the same TWR summary used above.
+    // Some import refresh paths rebuild the legacy analytics markup. Finish with
+    // the current report renderer; the methodology layer applies TWR or MWR.
     renderAnalyticsExperience(analyticsRange);
-    syncOverviewPerformance();
   };
 })();

@@ -8,7 +8,9 @@
 <link rel="stylesheet" href="css/base.css">
 <link rel="stylesheet" href="css/dashboard.css">
 <link rel="stylesheet" href="css/features.css">
+<link rel="stylesheet" href="css/overview.css">
 <link rel="stylesheet" href="css/imports.css">
+<link rel="stylesheet" href="css/dividends.css">
 <link rel="stylesheet" href="css/responsive.css">
 </head>
 <body>
@@ -35,9 +37,13 @@
 </div>
 </header>
 <div class="grid" id="metrics">
-<div class="card">
+<div class="card portfolio-value-card">
 <div class="label">Portfolio value</div>
 <div class="value" id="total">—</div>
+<div class="portfolio-pnl" id="portfolioPnl" aria-label="Unrealized profit and loss">
+<span id="percent">—</span>
+<span class="portfolio-pnl-amount">(<span id="gain">—</span>)</span>
+</div>
 <span class="badge">Imported data</span>
 </div>
 <div class="card">
@@ -49,11 +55,6 @@
 <div class="card">
 <div class="label">Cost basis</div>
 <div class="value" id="invested">—</div>
-</div>
-<div class="card">
-<div class="label">Unrealized PnL</div>
-<div class="value" id="gain">—</div>
-<span id="percent">—</span>
 </div>
 <div class="card">
 <div class="label">Cash balance</div>
@@ -230,6 +231,8 @@
 </script>
 <script src="js/performance-charts.js">
 </script>
+<script src="js/dividend-views.js">
+</script>
 <script src="js/performance-twr-ui.js">
 </script>
 <script src="js/performance-method.js">
@@ -243,6 +246,8 @@
 <script src="js/import-layout-guard.js">
 </script>
 <script src="js/broker-imports-ui.js">
+</script>
+<script src="js/overview-pnl.js">
 </script>
 </body>
 </html>
