@@ -1,0 +1,183 @@
+#folioSummary[hidden] {
+  display: none;
+}
+
+.summary-account-filter {
+  margin-bottom: 16px;
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+.summary-panel {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.summary-panel-wide {
+  grid-column: span 2;
+}
+
+.summary-panel h2 {
+  margin-bottom: 4px;
+  font-size: 18px;
+}
+
+.summary-panel-subtitle {
+  margin: 0 0 16px;
+  font-size: 12px;
+}
+
+.summary-investment {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 18px 0 0;
+}
+
+.summary-investment article {
+  min-width: 0;
+  padding-right: 9px;
+  border-right: 1px solid #e3e9ec;
+}
+
+.summary-investment article:last-child {
+  border-right: 0;
+}
+
+.summary-investment span {
+  display: block;
+  color: #617480;
+  font-size: 12px;
+}
+
+.summary-investment strong {
+  display: block;
+  margin-top: 7px;
+  font-size: clamp(17px, 1.7vw, 24px);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.summary-positive {
+  color: #087c62;
+}
+
+.summary-negative {
+  color: #bd4c56;
+}
+
+.summary-panel .ac {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+
+.summary-panel .ac > h2 {
+  display: none;
+}
+
+.summary-panel .interactive-plot svg {
+  min-height: 245px;
+}
+
+.summary-table-wrap {
+  overflow-x: auto;
+  margin: 12px -24px -22px;
+}
+
+.summary-table-wrap table {
+  min-width: 580px;
+}
+
+.summary-table-wrap th,
+.summary-table-wrap td {
+  padding: 10px 12px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.summary-table-wrap th:not(:first-child),
+.summary-table-wrap td:not(:first-child) {
+  text-align: right;
+}
+
+.summary-bars {
+  display: grid;
+  gap: 11px;
+  margin-top: 17px;
+}
+
+.summary-bar-row {
+  display: grid;
+  grid-template-columns: minmax(56px, auto) 1fr auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.summary-bar-row > strong:last-child {
+  min-width: 78px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-bar-track {
+  height: 9px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #edf1f3;
+}
+
+.summary-bar-fill {
+  display: block;
+  width: var(--summary-bar-width);
+  height: 100%;
+  border-radius: inherit;
+  background: #168663;
+}
+
+.summary-bar-fill.loss {
+  background: #bd4c56;
+}
+
+.summary-empty {
+  display: grid;
+  place-items: center;
+  min-height: 210px;
+  padding: 20px;
+  border: 1px dashed #cbd8de;
+  border-radius: 9px;
+  color: #617480;
+  text-align: center;
+}
+
+@media (max-width: 760px) {
+  .summary-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .summary-panel-wide {
+    grid-column: auto;
+  }
+
+  .summary-investment {
+    grid-template-columns: 1fr;
+  }
+
+  .summary-investment article {
+    padding: 0 0 10px;
+    border-right: 0;
+    border-bottom: 1px solid #e3e9ec;
+  }
+
+  .summary-table-wrap {
+    margin-right: -15px;
+    margin-left: -15px;
+  }
+}

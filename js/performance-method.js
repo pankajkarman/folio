@@ -1,10 +1,15 @@
 (() => {
   let returnMethod = 'mwr';
+  let selectedPerformanceAccount = 'all';
   const previousRender = renderAnalyticsExperience;
 
+  document.addEventListener('click', event => {
+    const button = event.target.closest('#analytics [data-performance-account], #analytics [data-dashboard-account]');
+    if (button) selectedPerformanceAccount = button.dataset.performanceAccount || button.dataset.dashboardAccount || 'all';
+  }, true);
+
   const scopedRecords = () => {
-    const active = document.querySelector('#analytics [data-dashboard-account][aria-pressed="true"], #analytics [data-performance-account][aria-pressed="true"]');
-    const selected = active?.dataset.dashboardAccount || active?.dataset.performanceAccount || 'all';
+    const selected = selectedPerformanceAccount;
     if (selected === 'all') return imported;
     return imported.filter(record => {
       const account = record.fields?.accountLabel || record.fields?.statementSlot || 'Default';
@@ -140,6 +145,73 @@
     return finite.length > 1 && finite[0] !== 0 ? pct(finite.at(-1) / finite[0] - 1) : '—';
   };
 
+  const feeRate = (record, currency) => {
+    currency = String(currency || '').toUpperCase();
+    if (currency === 'EUR') return 1;
+    const direct = n(record.fields?.fxRateToBase);
+    if (direct > 0 && currency === String(record.currency || '').toUpperCase()) return direct;
+    const date = day(record.date);
+    const series = prices[`FX:${currency}`] || {};
+    const priceDate = Object.keys(series).filter(item => item <= date).sort().at(-1);
+    const uploaded = n(series[priceDate]);
+    if (uploaded > 0) return uploaded;
+    const historical = scopedRecords()
+      .filter(item => String(item.currency || item.fields?.fromCurrency || '').toUpperCase() === currency && day(item.date) <= date)
+      .map(item => n(item.fields?.fxRateToBase || (item.type === 'ConversionRate' && item.fields?.toCurrency === 'EUR' ? item.fields?.rate : NaN)))
+      .filter(value => value > 0)
+      .at(-1);
+    return historical > 0 ? historical : NaN;
+  };
+
+  const feeValue = record => {
+    const type = String(record.type || record.fields?.type || '');
+    const explicitCharge = /fee|commission|tax|duty|charge|levy/i.test(type);
+    const rowAmount = Math.abs(n(record.amount));
+    const commission = Math.abs(n(record.fee));
+    const fieldCommission = Math.abs(n(record.fields?.ibCommission));
+    if (explicitCharge && rowAmount > 0) {
+      return {amount: rowAmount, currency: record.currency};
+    }
+    const amount = commission > 0 ? commission : fieldCommission;
+    return {amount, currency: record.fields?.ibCommissionCurrency || record.currency};
+  };
+
+  const addAbsoluteValueCards = (top, analytics) => {
+    if (!top) return;
+    top.querySelector('.absolute-value-cards')?.remove();
+    const dates = analytics.dates || [];
+    const values = analytics.portfolio || [];
+    const startDate = dates[0];
+    const endDate = dates.at(-1);
+    const startValue = values[0];
+    const endValue = values.at(-1);
+    const flows = dates.length
+      ? externalFlows().filter(flow => flow.date > startDate && flow.date <= endDate)
+      : [];
+    const netFlows = flows.reduce((total, flow) => total + flow.amount, 0);
+    const investment = Number.isFinite(startValue) ? startValue + netFlows : NaN;
+    const absoluteReturn = Number.isFinite(startValue) && Number.isFinite(endValue) ? endValue - startValue - netFlows : NaN;
+    const feeSummary = scopedRecords().reduce((summary, record) => {
+      const date = day(record.date);
+      if (!startDate || !endDate || date < startDate || date > endDate) return summary;
+      const fee = feeValue(record);
+      if (!(fee.amount > 0)) return summary;
+      summary.entries += 1;
+      const rate = feeRate(record, fee.currency);
+      if (rate > 0) summary.total += fee.amount * rate;
+      else summary.unconverted += 1;
+      return summary;
+    }, {total: 0, entries: 0, unconverted: 0});
+    const cards = document.createElement('div');
+    cards.className = 'absolute-value-cards';
+    cards.innerHTML = `
+      <article class="absolute-value-card"><span>Total investment</span><strong>${euro(investment)}</strong><small>Starting NAV + net external capital</small></article>
+      <article class="absolute-value-card"><span>NAV total returns</span><strong class="${absoluteReturn < 0 ? 'negative' : 'positive'}">${euro(absoluteReturn)}</strong><small>Includes income, cash, FX, taxes and costs</small></article>
+      <article class="absolute-value-card"><span>Total fees</span><strong>${euro(feeSummary.total)}</strong><small>${feeSummary.entries} fee/tax ${feeSummary.entries === 1 ? 'entry' : 'entries'}${feeSummary.unconverted ? ` · ${feeSummary.unconverted} missing FX` : ''}</small></article>`;
+    const selector = top.querySelector('.return-method-selector');
+    (selector || top.querySelector('.section-head'))?.after(cards);
+  };
+
   const syncOverviewPerformance = (analytics, performance) => {
     const panel = document.querySelector('#performance .overview-risk-panel');
     if (!panel) return;
@@ -201,6 +273,7 @@
     });
     const relativeMetrics = top?.querySelector('.relative-metrics');
     if (relativeMetrics) relativeMetrics.hidden = returnMethod === 'mwr';
+    addAbsoluteValueCards(top, analytics);
 
     const strategy = find('Strategy comparison')?.querySelector('.report-panel');
     if (strategy) strategy.innerHTML = table(['Strategy','CAGR','Volatility','Sharpe','Sortino','Maximum drawdown','Wealth multiple'],[[`Portfolio · ${methodLabel}`,...metrics],['^GSPC',...comparisonMetrics(analytics.bv,analytics.common)]]);

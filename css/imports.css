@@ -15,6 +15,10 @@
 #brokerImports>#warnings .warning-method h2{margin-bottom:8px}
 #brokerImports>#warnings .warning-method p{margin:5px 0;color:#617480;font-size:13px}
 .import-card{padding:24px}
+.import-card[aria-busy="true"]{position:relative;cursor:progress}
+.import-card[aria-busy="true"]::after{content:"";position:absolute;top:22px;right:22px;width:18px;height:18px;border:2px solid #b8d8ce;border-top-color:#087c62;border-radius:50%;animation:import-spin .7s linear infinite}
+.import-card[aria-busy="true"] input,.import-card[aria-busy="true"] select{opacity:.65}
+@keyframes import-spin{to{transform:rotate(360deg)}}
 .import-card-head,.loaded-files-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:8px}
 .import-card-head h2,.loaded-files-head h2{margin:3px 0 0}
 .import-lead{max-width:720px;margin:0 0 18px;color:#617480}

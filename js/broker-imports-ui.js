@@ -6,13 +6,73 @@
 
   const commitImport = document.getElementById('commitImport');
   const statementInput = document.getElementById('statementFile');
+  let reportsDirty = false;
   if (commitImport && statementInput?.onchange) {
     commitImport.hidden = true;
     commitImport.setAttribute('aria-hidden', 'true');
+    const recordIdentity = record => [
+      record.broker,
+      record.date,
+      record.type,
+      record.symbol,
+      record.quantity,
+      record.amount,
+      record.currency,
+      record.fee,
+      record.fields?.statementSlot,
+      record.fields?.tradeID,
+      record.fields?.transactionID,
+      record.fields?.conid,
+      record.fields?.reportDate
+    ].map(value => String(value ?? '')).join('\u001f');
+    commitImport.onclick = () => {
+      const seen = new Set(imported.map(recordIdentity));
+      let added = 0;
+      let duplicates = 0;
+      pending.forEach(record => {
+        const key = recordIdentity(record);
+        if (seen.has(key)) { duplicates += 1; return; }
+        imported.push(record);
+        seen.add(key);
+        added += 1;
+      });
+      const status = document.getElementById('importStatus');
+      try {
+        localStorage.setItem('folio-statements-v1', JSON.stringify(imported));
+        if (status) status.textContent = `${added} records loaded; ${duplicates} duplicates skipped.`;
+      } catch {
+        if (status) status.textContent = `${added} records loaded in memory; browser storage is full or unavailable.`;
+      }
+      pending = [];
+      pendingXML = false;
+      commitImport.disabled = true;
+      document.getElementById('previewRows').innerHTML = '';
+      statementInput.value = '';
+      if (typeof showImports === 'function') showImports();
+      refresh();
+    };
     const previousStatementChange = statementInput.onchange;
     statementInput.onchange = async event => {
-      await previousStatementChange.call(statementInput, event);
-      if (!commitImport.disabled) commitImport.click();
+      const status = document.getElementById('importStatus');
+      const importCard = statementInput.closest('.import-card');
+      statementInput.disabled = true;
+      importCard?.setAttribute('aria-busy', 'true');
+      if (status) status.textContent = 'Reading and validating the selected statement…';
+      await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+      try {
+        await previousStatementChange.call(statementInput, event);
+        if (commitImport.disabled) return;
+        if (status) status.textContent = 'Saving recognized records…';
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        const activeRefresh = refresh;
+        refresh = () => { reportsDirty = true; };
+        try { commitImport.click(); }
+        finally { refresh = activeRefresh; }
+        renderLoadedFiles();
+      } finally {
+        statementInput.disabled = false;
+        importCard?.removeAttribute('aria-busy');
+      }
     };
   }
 
@@ -56,15 +116,19 @@
           key,
           broker: String(record.broker || 'Unknown'),
           source: sourceName(record),
-          records: []
+          records: [],
+          firstDate: '',
+          lastDate: ''
         });
       }
-      grouped.get(key).records.push(record);
+      const group = grouped.get(key);
+      group.records.push(record);
+      const date = String(record.date || '').slice(0, 10);
+      if (date && (!group.firstDate || date < group.firstDate)) group.firstDate = date;
+      if (date && (!group.lastDate || date > group.lastDate)) group.lastDate = date;
     });
     return [...grouped.values()].sort((a, b) => {
-      const aDate = a.records.map(record => String(record.date || '')).sort().at(-1) || '';
-      const bDate = b.records.map(record => String(record.date || '')).sort().at(-1) || '';
-      return bDate.localeCompare(aDate) || (a.source || '').localeCompare(b.source || '');
+      return b.lastDate.localeCompare(a.lastDate) || (a.source || '').localeCompare(b.source || '');
     });
   };
 
@@ -146,7 +210,7 @@
     items.forEach(group => {
       const dates = group.kind === 'price'
         ? group.dates
-        : group.records.map(record => String(record.date || '').slice(0, 10)).filter(Boolean).sort();
+        : [group.firstDate, group.lastDate].filter(Boolean);
       const dateRange = dates.length ? (dates[0] === dates.at(-1) ? dates[0] : `${dates[0]} – ${dates.at(-1)}`) : 'Dates unavailable';
       const item = document.createElement('article');
       item.className = 'loaded-file';
@@ -211,4 +275,11 @@
 
   renderLoadedFiles();
   formatWarnings();
+
+  document.addEventListener('click', event => {
+    const button = event.target.closest('#pageNav button');
+    if (!button || !reportsDirty || ['Broker imports', 'Folio Summary', 'Asset Performance'].includes(button.dataset.page)) return;
+    reportsDirty = false;
+    requestAnimationFrame(() => setTimeout(() => refresh(), 0));
+  }, true);
 })();

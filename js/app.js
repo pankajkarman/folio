@@ -22,17 +22,21 @@ if(doc.querySelector('parsererror')||doc.documentElement.nodeName!=='FlexQueryRe
 const out=[];const accountMap=new Map();let skipped=0;const counts={}, rejected={};
 const fields={Trade:['tradeDate','dateTime','symbol','currency','buySell','quantity','netCash','proceeds','ibCommission','ibCommissionCurrency','tradePrice','conid','isin','fxRateToBase','tradeID','transactionID','assetCategory','listingExchange','costBasis','levelOfDetail'],CashTransaction:['dateTime','reportDate','symbol','currency','type','amount','conid','fxRateToBase','transactionID','levelOfDetail'],OpenPosition:['reportDate','symbol','currency','position','quantity','markPrice','positionValue','costBasisMoney','costBasisPrice','conid','isin','fxRateToBase','assetCategory','levelOfDetail'],CorporateAction:['dateTime','reportDate','symbol','currency','type','quantity','proceeds','conid','fxRateToBase'],CashReportCurrency:['currency','fromDate','toDate','startingCash','endingCash','fxRateToBase'],ConversionRate:['reportDate','fromCurrency','toCurrency','rate'],EquitySummaryByReportDateInBase:['reportDate','currency','total','cash','stock','totalLong','totalShort']};
 const aliases={EquitySummaryInBase:'EquitySummaryByReportDateInBase',EquitySummaryByReportDateInBase:'EquitySummaryByReportDateInBase'};
-for(const el of doc.getElementsByTagName('*')){const tag=aliases[el.localName]||el.localName,keys=fields[tag];if(!keys)continue;counts[tag]=(counts[tag]||0)+1;try{
+const statements=[...doc.getElementsByTagNameNS('*','FlexStatement')];
+const statementIndex=new Map(statements.map((statement,index)=>[statement,index]));
+const statementFor=element=>{let current=element.parentElement;while(current&&current.localName!=='FlexStatement')current=current.parentElement;return current};
+const elements=[];for(const sourceTag of [...Object.keys(fields),'EquitySummaryInBase'])for(const element of doc.getElementsByTagNameNS('*',sourceTag))elements.push(element);
+for(const el of elements){const tag=aliases[el.localName]||el.localName,keys=fields[tag];counts[tag]=(counts[tag]||0)+1;try{
 const a={};for(const k of keys){let v=el.getAttribute(k)||'';if(v.length>100)throw new Error('Unexpected field length');a[k]=v;}
 if(tag==='Trade'&&a.levelOfDetail&&!/^(EXECUTION|EXECUTIONS)$/i.test(a.levelOfDetail)){skipped++;continue;}if(tag==='OpenPosition'&&a.levelOfDetail&&/LOT/i.test(a.levelOfDetail)){skipped++;continue;}
-let date=a.dateTime||a.tradeDate||a.reportDate||a.toDate||(['OpenPosition','CashReportCurrency'].includes(tag)?el.closest('FlexStatement')?.getAttribute('toDate'):'')||'';
+const st=statementFor(el);let date=a.dateTime||a.tradeDate||a.reportDate||a.toDate||(['OpenPosition','CashReportCurrency'].includes(tag)?st?.getAttribute('toDate'):'')||'';
 if(!/^\d{4}(?:-?\d{2}){2}(?:[;T ,]\d{2}:?\d{2}:?\d{2})?$/.test(date)){skipped++;continue;}
 if(a.symbol&&a.symbol.length>60){skipped++;continue;}
-let currency=a.currency||a.fromCurrency||'';if(tag==='EquitySummaryByReportDateInBase'&&!currency)currency=el.closest('FlexStatement')?.getAttribute('currency')||'';if(tag==='CashReportCurrency'&&currency==='BASE_SUMMARY'){skipped++;continue;}if(!/^[A-Z]{3}$/.test(currency)){skipped++;continue;}
+let currency=a.currency||a.fromCurrency||'';if(tag==='EquitySummaryByReportDateInBase'&&!currency)currency=st?.getAttribute('currency')||'';if(tag==='CashReportCurrency'&&currency==='BASE_SUMMARY'){skipped++;continue;}if(!/^[A-Z]{3}$/.test(currency)){skipped++;continue;}
 let type=tag==='Trade'?a.buySell:tag==='CashTransaction'||tag==='CorporateAction'?(a.type||tag):tag;
 if(!/^[a-zA-Z0-9 /&()._-]{1,80}$/.test(type)){skipped++;continue;}
 for(const k of ['quantity','position','netCash','proceeds','amount','ibCommission','tradePrice','markPrice','positionValue','costBasisMoney','costBasisPrice','fxRateToBase','startingCash','endingCash','rate'])if(a[k]&&!/^[+-]?\d+(?:\.\d+)?$/.test(a[k]))throw new Error('Invalid numeric field: '+k);
-const st=el.closest('FlexStatement'), raw=st?.getAttribute('accountId')||el.getAttribute('accountId')||('statement-'+Array.from(doc.getElementsByTagName('FlexStatement')).indexOf(st));if(!accountMap.has(raw))accountMap.set(raw,String(accountMap.size+1));a.statementSlot=accountMap.get(raw);a.accountLabel=raw.startsWith("statement-")?"Statement "+a.statementSlot:raw.slice(0,120);
+const raw=st?.getAttribute('accountId')||el.getAttribute('accountId')||('statement-'+(statementIndex.get(st)??0));if(!accountMap.has(raw))accountMap.set(raw,String(accountMap.size+1));a.statementSlot=accountMap.get(raw);a.accountLabel=raw.startsWith("statement-")?"Statement "+a.statementSlot:raw.slice(0,120);
 out.push({broker:'IBKR',date,type,symbol:a.symbol||a.toCurrency||'',quantity:a.quantity||a.position||'',amount:a.netCash||a.amount||a.proceeds||a.positionValue||a.endingCash||a.rate||'',currency,fee:a.ibCommission||'',fields:a});
 }catch(err){skipped++;rejected[tag]=(rejected[tag]||0)+1;}
 }return {out,skipped,counts,rejected};}

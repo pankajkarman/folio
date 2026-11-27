@@ -1,4 +1,32 @@
 (() => {
+  const seriesDates = new WeakMap();
+  const valueAtOrBefore = (series, date) => {
+    if (!series || typeof series !== 'object') return NaN;
+    if (!seriesDates.has(series)) seriesDates.set(series, Object.keys(series).sort());
+    const dates = seriesDates.get(series);
+    let low = 0;
+    let high = dates.length - 1;
+    let match = -1;
+    while (low <= high) {
+      const middle = (low + high) >> 1;
+      if (dates[middle] <= date) { match = middle; low = middle + 1; }
+      else high = middle - 1;
+    }
+    return match >= 0 ? n(series[dates[match]]) : NaN;
+  };
+
+  const historyValueAt = (entries, date) => {
+    let low = 0;
+    let high = entries.length - 1;
+    let match = -1;
+    while (low <= high) {
+      const middle = (low + high) >> 1;
+      if (entries[middle][0] <= date) { match = middle; low = middle + 1; }
+      else high = middle - 1;
+    }
+    return match >= 0 ? entries[match][1] : NaN;
+  };
+
   const accountKey = record => {
     const account = record.fields?.accountLabel || record.fields?.statementSlot;
     return account ? `${record.broker || 'Unknown'}|${account}` : '';
@@ -17,18 +45,14 @@
     return (currency, date) => {
       currency = String(currency || '').toUpperCase();
       if (currency === 'EUR') return 1;
-      const uploaded = prices[`FX:${currency}`] || {};
-      const uploadedDate = Object.keys(uploaded).filter(value => value <= date).sort().at(-1);
-      const uploadedRate = n(uploaded[uploadedDate]);
+      const uploadedRate = valueAtOrBefore(prices[`FX:${currency}`], date);
       if (uploadedRate > 0) return uploadedRate;
-      return (history.get(currency) || []).filter(([value]) => value <= date).at(-1)?.[1];
+      return historyValueAt(history.get(currency) || [], date);
     };
   };
 
   const priceAt = (symbol, date) => {
-    const series = prices[String(symbol || '').toUpperCase()] || {};
-    const priceDate = Object.keys(series).filter(value => value <= date).sort().at(-1);
-    return n(series[priceDate]);
+    return valueAtOrBefore(prices[String(symbol || '').toUpperCase()], date);
   };
 
   const flowCandidates = records => {
@@ -75,14 +99,20 @@
     const ordered = candidates.map((flow, index) => ({...flow, index})).sort((a, b) => a.date.localeCompare(b.date));
     ordered.forEach((flow, position) => {
       if (paired.has(flow.index)) return;
-      const match = ordered.slice(position + 1).find(other => {
-        if (paired.has(other.index) || Math.sign(flow.amount) === Math.sign(other.amount)) return false;
-        const days = Math.abs(Date.parse(flow.date) - Date.parse(other.date)) / 86400000;
+      let match;
+      for (let index = position + 1; index < ordered.length; index += 1) {
+        const other = ordered[index];
+        const days = (Date.parse(other.date) - Date.parse(flow.date)) / 86400000;
+        if (days > 5) break;
+        if (paired.has(other.index) || Math.sign(flow.amount) === Math.sign(other.amount)) continue;
         const tolerance = Math.max(1, Math.abs(flow.amount) * .01);
         const sameValue = Math.abs(Math.abs(flow.amount) - Math.abs(other.amount)) <= tolerance;
         const differentKnownAccounts = flow.account && other.account && flow.account !== other.account;
-        return days <= 5 && sameValue && flow.currency === other.currency && (differentKnownAccounts || (flow.transfer && other.transfer));
-      });
+        if (sameValue && flow.currency === other.currency && (differentKnownAccounts || (flow.transfer && other.transfer))) {
+          match = other;
+          break;
+        }
+      }
       if (match) {
         paired.add(flow.index);
         paired.add(match.index);
@@ -258,11 +288,18 @@
     if (dates.length < 2) return model;
 
     const flowAnalysis = analyze(scopedRecords());
-    const intervalFlow = (from, to) => flowAnalysis.twrFlows.reduce((total, flow) => total + (flow.date > from && flow.date <= to ? flow.amount : 0), 0);
+    const flows = flowAnalysis.twrFlows.slice().sort((left, right) => left.date.localeCompare(right.date));
+    let flowIndex = 0;
+    while (flowIndex < flows.length && flows[flowIndex].date <= dates[0]) flowIndex += 1;
     const pr = dates.slice(1).map((date, index) => {
       const previous = portfolio[index];
       const current = portfolio[index + 1];
-      const result = (current - intervalFlow(dates[index], date)) / previous - 1;
+      let intervalFlow = 0;
+      while (flowIndex < flows.length && flows[flowIndex].date <= date) {
+        intervalFlow += flows[flowIndex].amount;
+        flowIndex += 1;
+      }
+      const result = (current - intervalFlow) / previous - 1;
       return Number.isFinite(result) && result > -1 ? result : NaN;
     });
     const performance = [100];

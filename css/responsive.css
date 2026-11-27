@@ -40,7 +40,9 @@ main,main>*,.grid>*,.charts>*,.card,.report-section,.panel{min-width:0}
   input,select,button{font-size:16px}
   .primary,#clearPrices,#clearImports{min-height:44px}
   input,select{min-height:44px}
-  .chart-tooltip{display:none!important}
+  .chart-tooltip{display:block;max-width:min(260px,calc(100vw - 24px));font-size:13px}
+  .chart-tooltip[hidden]{display:none}
+  .interactive-plot.touch-tooltip-active .crosshair{opacity:.8}
 }
 
 @media(max-width:760px){

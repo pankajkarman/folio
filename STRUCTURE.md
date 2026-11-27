@@ -11,6 +11,8 @@
 - `css/features.css` — feature-specific styles added for account metrics, holdings, dividends, warnings, and cash cards.
 - `css/overview.css` — Overview metric layout and combined portfolio value/P&L presentation.
 - `css/dividends.css` — dividend view switcher, monthly heatmaps, and responsive dividend report styles.
+- `css/asset-performance.css` — asset-level P&L report, heatmap tiles, and responsive view controls.
+- `css/folio-summary.css` — responsive tear-sheet layout for the Folio Summary page.
 
 Stylesheets load in the order listed above. Later files intentionally override earlier rules.
 
@@ -21,6 +23,10 @@ Stylesheets load in the order listed above. Later files intentionally override e
 - `js/performance-charts.js` — benchmark-relative metrics and the Bollinger, MACD, RSI, and linked technical-chart behavior.
 - `js/dividend-views.js` — monthly dividend heatmap and detailed-report view switching.
 - `js/overview-pnl.js` — combined Portfolio value and P&L card state, color, and metric help text.
+- `js/asset-performance.js` — Folio Performance navigation label and asset-level P&L detailed/heatmap views.
+- `js/overview-contributions.js` — Portfolio performance chart overlay for cumulative external contributions net of withdrawals.
+- `js/folio-summary.js` — PDF-inspired Folio Summary navigation, metrics, holdings, return, and risk report.
+- `js/mobile-chart-tooltips.js` — tap-to-show chart and allocation tooltips for touch and small-screen devices.
 
 The scripts load at the end of the document in the order listed above. Keep that order because the chart layer extends functions defined by the main application.
 
