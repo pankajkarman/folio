@@ -4,9 +4,22 @@
   const unloadAll = document.getElementById('unloadAllImports');
   if (!list || !count || !unloadAll || typeof refresh !== 'function') return;
 
+  const importPage = document.getElementById('brokerImports');
+  const loadingScreen = document.createElement('div');
+  loadingScreen.className = 'import-loading-screen';
+  loadingScreen.hidden = true;
+  loadingScreen.setAttribute('role', 'status');
+  loadingScreen.setAttribute('aria-live', 'polite');
+  loadingScreen.innerHTML = '<div class="import-loading-dialog"><span class="import-loading-spinner" aria-hidden="true"></span><span class="eyebrow">Importing portfolio data</span><h2>Preparing your portfolio</h2><p data-import-loading-message>Reading the selected statement…</p><div class="import-loading-track"><span></span></div><small>Please keep this tab open. Other pages will be ready when this screen closes.</small></div>';
+  importPage?.append(loadingScreen);
+  const setLoadingStage = (message, stage) => {
+    loadingScreen.querySelector('[data-import-loading-message]').textContent = message;
+    loadingScreen.dataset.stage = String(stage);
+  };
+
   const commitImport = document.getElementById('commitImport');
   const statementInput = document.getElementById('statementFile');
-  let reportsDirty = false;
+  let deferCommitRefresh = false;
   if (commitImport && statementInput?.onchange) {
     commitImport.hidden = true;
     commitImport.setAttribute('aria-hidden', 'true');
@@ -49,7 +62,7 @@
       document.getElementById('previewRows').innerHTML = '';
       statementInput.value = '';
       if (typeof showImports === 'function') showImports();
-      refresh();
+      if (!deferCommitRefresh) refresh();
     };
     const previousStatementChange = statementInput.onchange;
     statementInput.onchange = async event => {
@@ -57,21 +70,29 @@
       const importCard = statementInput.closest('.import-card');
       statementInput.disabled = true;
       importCard?.setAttribute('aria-busy', 'true');
+      loadingScreen.hidden = false;
+      setLoadingStage('Reading and validating the selected statement…', 1);
       if (status) status.textContent = 'Reading and validating the selected statement…';
       await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
       try {
         await previousStatementChange.call(statementInput, event);
         if (commitImport.disabled) return;
+        setLoadingStage('Saving recognized records in this browser…', 2);
         if (status) status.textContent = 'Saving recognized records…';
         await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
-        const activeRefresh = refresh;
-        refresh = () => { reportsDirty = true; };
+        deferCommitRefresh = true;
         try { commitImport.click(); }
-        finally { refresh = activeRefresh; }
+        finally { deferCommitRefresh = false; }
         renderLoadedFiles();
+        setLoadingStage('Calculating holdings, performance, and reports…', 3);
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+        refresh();
+        setLoadingStage('Portfolio pages are ready.', 4);
+        await new Promise(resolve => requestAnimationFrame(resolve));
       } finally {
         statementInput.disabled = false;
         importCard?.removeAttribute('aria-busy');
+        loadingScreen.hidden = true;
       }
     };
   }
@@ -276,10 +297,4 @@
   renderLoadedFiles();
   formatWarnings();
 
-  document.addEventListener('click', event => {
-    const button = event.target.closest('#pageNav button');
-    if (!button || !reportsDirty || ['Broker imports', 'Folio Summary', 'Asset Performance'].includes(button.dataset.page)) return;
-    reportsDirty = false;
-    requestAnimationFrame(() => setTimeout(() => refresh(), 0));
-  }, true);
 })();

@@ -19,6 +19,19 @@
 .import-card[aria-busy="true"]::after{content:"";position:absolute;top:22px;right:22px;width:18px;height:18px;border:2px solid #b8d8ce;border-top-color:#087c62;border-radius:50%;animation:import-spin .7s linear infinite}
 .import-card[aria-busy="true"] input,.import-card[aria-busy="true"] select{opacity:.65}
 @keyframes import-spin{to{transform:rotate(360deg)}}
+.import-loading-screen{position:fixed;z-index:120;inset:0 0 0 252px;display:grid;place-items:center;padding:24px;background:#eef3f5e8;backdrop-filter:blur(5px)}
+.import-loading-screen[hidden]{display:none}
+.import-loading-dialog{width:min(520px,100%);padding:34px 36px;border:1px solid #d5e0e4;border-radius:15px;background:#fff;box-shadow:0 24px 70px #102a3830;text-align:center}
+.import-loading-dialog h2{margin:7px 0 6px;font-size:26px}
+.import-loading-dialog p{margin:0;color:#526976;font-size:15px}
+.import-loading-dialog small{display:block;margin-top:15px;color:#71828c;font-size:12px}
+.import-loading-spinner{display:block;width:34px;height:34px;margin:0 auto 18px;border:3px solid #c9e2da;border-top-color:#087c62;border-radius:50%;animation:import-spin .7s linear infinite}
+.import-loading-track{height:7px;margin-top:22px;overflow:hidden;border-radius:999px;background:#e7edef}
+.import-loading-track span{display:block;width:25%;height:100%;border-radius:inherit;background:#35c79a;transition:transform .25s ease}
+.import-loading-screen[data-stage="1"] .import-loading-track span{transform:translateX(0)}
+.import-loading-screen[data-stage="2"] .import-loading-track span{transform:translateX(100%)}
+.import-loading-screen[data-stage="3"] .import-loading-track span{transform:translateX(200%)}
+.import-loading-screen[data-stage="4"] .import-loading-track span{transform:translateX(300%)}
 .import-card-head,.loaded-files-head{display:flex;align-items:flex-start;justify-content:space-between;gap:18px;margin-bottom:8px}
 .import-card-head h2,.loaded-files-head h2{margin:3px 0 0}
 .import-lead{max-width:720px;margin:0 0 18px;color:#617480}
@@ -43,4 +56,5 @@
 .file-unload:hover,.danger-action:hover{border-color:#c96f79;background:#fff6f7}
 .loaded-files-actions{display:flex;justify-content:flex-end;margin-top:14px;padding-top:14px;border-top:1px solid #e2e9ec}
 .danger-action:disabled{border-color:#d9e0e3;color:#93a1a8;background:#f5f7f8;cursor:not-allowed}
+@media(max-width:850px){.import-loading-screen{inset:0}.import-loading-dialog{padding:28px 22px}}
 @media(max-width:700px){.import-card{padding:18px 15px}.import-fields{grid-template-columns:1fr}.import-card-head,.loaded-files-head{align-items:flex-start;flex-direction:column}.loaded-file{grid-template-columns:1fr}.loaded-file-main{grid-template-columns:1fr}.file-unload{width:100%;min-height:44px}.loaded-files-actions{justify-content:stretch}.danger-action{width:100%;min-height:44px}}
