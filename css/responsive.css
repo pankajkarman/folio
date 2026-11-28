@@ -63,8 +63,6 @@ main,main>*,.grid>*,.charts>*,.card,.report-section,.panel{min-width:0}
   .exact-terminal .chart-controls>span{grid-column:1/-1}
   .exact-terminal .indicator-head{align-items:flex-start;flex-direction:column;padding:13px 14px 4px}
   .exact-terminal .legend{flex-wrap:wrap;gap:6px 14px;padding:7px 14px 10px}
-  .exact-terminal .plot-frame{overflow-x:auto;padding:0 6px 8px}
-  .exact-terminal .interactive-plot{min-width:520px}
   .exact-terminal .terminal-footer{padding:13px 14px 18px}
   .calendar-svg{min-width:620px}
   .exact-panel>.plot-frame{overflow-x:auto}

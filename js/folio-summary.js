@@ -131,20 +131,32 @@
       ['5 years', new Date(Date.UTC(endDate.getUTCFullYear() - 5, endDate.getUTCMonth(), endDate.getUTCDate())).toISOString().slice(0, 10)],
       ['Since start', model.dates[0]]
     ];
+    const restart = model.segmentStarts.lastIndexOf(true);
+    if (restart > 0) periods.push(['Since restart', model.dates[restart]]);
     const benchmarkAt = createDatedLookup(prices['^GSPC'] || {});
     const benchmarkEnd = benchmarkAt(end);
-    return periods.map(([label, cutoff]) => {
+    const rows = periods.map(([label, cutoff]) => {
       const index = Math.max(0, model.dates.findIndex(date => date >= cutoff));
-      const value = model.performance.at(-1) / model.performance[index] - 1;
+      const value = index < restart || !model.fundedPeriods.slice(index).some(Boolean)
+        ? NaN : model.performance.at(-1) / model.performance[index] - 1;
       const benchmarkStart = benchmarkAt(model.dates[index]);
       const benchmarkReturn = benchmarkEnd > 0 && benchmarkStart > 0 ? benchmarkEnd / benchmarkStart - 1 : NaN;
       return [label, value, benchmarkReturn];
     });
+    if (restart > 0) {
+      const prior = window.portfolioFlowTools.lastMeasuredSpan(model.performance, model.segmentStarts, model.fundedPeriods, restart - 1);
+      if (prior) {
+        const before = benchmarkAt(model.dates[prior.start]);
+        const after = benchmarkAt(model.dates[prior.end]);
+        rows.push(['Before restart', prior.cumulative, before > 0 && after > 0 ? after / before - 1 : NaN]);
+      }
+    }
+    return rows;
   };
 
   const growthChart = model => {
     if (model.dates.length < 2) return '<div class="summary-empty">Import dated NAV history to build the return chart.</div>';
-    const series = [['Portfolio', model.performance]];
+    const series = [['Portfolio', model.performance, model.segmentStarts]];
     ['^GSPC', 'QQQ', 'SMH', 'GLD'].forEach(key => {
       const source = prices[key];
       if (!source) return;
@@ -153,7 +165,7 @@
       if (!values.every(value => value > 0)) return;
       series.push([key === '^GSPC' ? 'SPY / ^GSPC' : key, values.map(value => value / values[0] * 100)]);
     });
-    return plot('Portfolio return since statement start', series, model.dates, value => `${(value / 100).toFixed(2)}×`);
+    return plot('Portfolio return since statement start', series, model.dates, value => Number.isFinite(value) ? `${(value / 100).toFixed(2)}×` : '—');
   };
 
   const render = () => {
@@ -184,7 +196,7 @@
             <article><span>Total fees</span><strong>${euro(fees)}</strong></article>
           </div>
         </article>
-        <article class="card summary-panel summary-panel-wide"><h2>Portfolio return</h2><p class="summary-panel-subtitle">Growth of €1 from the first NAV observation.</p>${growthChart(model)}</article>
+        <article class="card summary-panel summary-panel-wide"><h2>Portfolio return</h2><p class="summary-panel-subtitle">${model.segmentStarts.includes(true) ? 'Growth of €1 within each linked span. The chart restarts after an interruption.' : 'Growth of €1 from the first NAV observation.'}</p>${growthChart(model)}</article>
         <article class="card summary-panel summary-panel-wide">
           <h2>Current holdings</h2><p class="summary-panel-subtitle">Unrealized P&amp;L uses the original cost basis, including any basis carried in with transferred shares.</p>
           <div class="summary-table-wrap"><table><thead><tr><th>Ticker</th><th>Weight</th><th>Value EUR</th><th>Units</th><th>Price</th><th>P&amp;L</th><th>Unrealized</th></tr></thead><tbody>${holdings.map(item => `<tr><td><strong>${esc(item.symbol)}</strong></td><td>${allocationPercent(item.value / holdingsTotal)}</td><td>${euro(item.value)}</td><td>${num(item.units)}</td><td>${num(item.price)} ${esc(item.currency)}</td><td class="${valueClass(item.pnl)}">${euro(item.pnl)}</td><td class="${valueClass(item.pnl)}">${percent(item.cost ? item.pnl / Math.abs(item.cost) : NaN)}</td></tr>`).join('') || '<tr><td colspan="7">No valued open positions.</td></tr>'}</tbody></table></div>

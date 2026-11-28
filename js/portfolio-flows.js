@@ -263,67 +263,228 @@
       .sort((a, b) => a.date.localeCompare(b.date));
     let flowIndex = 0;
     let netFlow = 0;
-    const performance = dates.length ? [100] : [];
+    const performance = dates.length ? [portfolio[0] >= 0 ? 100 : NaN] : [];
+    const segmentStarts = Array(dates.length).fill(false);
+    const fundedPeriods = Array(Math.max(0, dates.length - 1)).fill(null);
+    const intervalPnl = [];
     while (flowIndex < flows.length && flows[flowIndex].date <= dates[0]) flowIndex++;
     const returns = dates.slice(1).map((date, index) => {
       const previous = portfolio[index];
       const current = portfolio[index + 1];
       let flow = 0;
       let funded = 0;
+      let fundedFrom;
       while (flowIndex < flows.length && flows[flowIndex].date <= date) {
-        const amount = flows[flowIndex++].amount;
+        const {amount, date: flowDate} = flows[flowIndex++];
         flow += amount;
-        if (amount > 0) funded += amount;
+        if (amount > 0) {
+          funded += amount;
+          if (!fundedFrom) fundedFrom = flowDate;
+        }
       }
       netFlow += flow;
       const difference = current - previous - flow;
       const profit = Math.abs(difference) < 1e-8 ? 0 : difference;
+      intervalPnl.push(profit);
       let result = NaN;
-      if (previous > 0 && profit >= -previous) result = profit / previous;
-      else if (previous === 0 && funded > 0 && profit >= -funded) result = profit / funded;
-      else if (previous === 0 && Math.abs(profit) < .005) result = 0;
-      performance.push(performance[performance.length - 1] * (1 + result));
+      if (current >= 0) {
+        if (previous > 0 && profit >= -previous) result = profit / previous;
+        else if (previous === 0 && funded > 0 && profit >= -funded) result = profit / funded;
+        else if (previous === 0 && Math.abs(profit) < .005) result = 0;
+      }
+      if (!Number.isFinite(result)) {
+        performance.push(NaN);
+        return NaN;
+      }
+      let lastIndexValue = performance[index];
+      if (!Number.isFinite(lastIndexValue) && (previous > 0 || (funded > 0 && result !== 0))) {
+        // The first comparable interval after a gap gets a new opening index.
+        lastIndexValue = performance[index] = 100;
+        segmentStarts[index] = true;
+      } else if ((!Number.isFinite(lastIndexValue) || lastIndexValue === 0) && current > 0) {
+        performance.push(100);
+        segmentStarts[index + 1] = true;
+        return NaN;
+      }
+      performance.push(lastIndexValue * (1 + result));
+      // An empty account can keep a flat chart index without contributing
+      // zero-return observations. A deposit at the close creates no exposure
+      // until the next interval unless this valuation already shows a return.
+      const exposedFrom = previous > 0 ? dates[index] : fundedFrom;
+      if (exposedFrom && (exposedFrom < date || result !== 0)) {
+        fundedPeriods[index] = {result, duration: Math.max(86400000, Date.parse(date) - Date.parse(exposedFrom))};
+      }
       return result;
     });
     const difference = portfolio[portfolio.length - 1] - portfolio[0] - netFlow;
     const pnl = Math.abs(difference) < 1e-8 ? 0 : difference;
-    return {returns, performance, netFlow, pnl};
+    return {returns, performance, segmentStarts, fundedPeriods, intervalPnl, netFlow, pnl};
   };
 
-  window.portfolioFlowTools = {analyze, positionTransfers, performanceForNav, rateLookup};
+  const returnRiskMetrics = periods => {
+    const usable = periods.filter(period => period && period.duration > 0 && Number.isFinite(period.result));
+    if (usable.length < 2) return {volatility: NaN, sharpe: NaN, sortino: NaN};
+    const mean = values => sum(values) / values.length;
+    const returns = usable.map(period => period.result);
+    const annualPeriods = Math.min(252, 31557600000 / mean(usable.map(period => period.duration)));
+    const root = Math.sqrt(annualPeriods);
+    const average = mean(returns);
+    const deviation = Math.sqrt(sum(returns.map(value => (value - average) ** 2)) / (returns.length - 1));
+    const riskFreePerPeriod = .02 / annualPeriods;
+    const excess = average - riskFreePerPeriod;
+    const downside = returns.filter(value => value < riskFreePerPeriod).map(value => (value - riskFreePerPeriod) ** 2);
+    const volatility = deviation * root;
+    // Below half the displayed 0.01% volatility increment, the ratio is
+    // dominated by rounding and tiny changes in the denominator.
+    const measurableRisk = volatility >= .00005;
+    return {volatility, sharpe: measurableRisk ? excess / deviation * root : NaN,
+      sortino: measurableRisk && downside.length ? excess / Math.sqrt(mean(downside)) * root : NaN};
+  };
+
+  const drawdownSeries = (values, segmentStarts = []) => {
+    let peak = 0;
+    return values.map((value, index) => {
+      if (segmentStarts[index] || !Number.isFinite(value)) peak = 0;
+      if (!Number.isFinite(value)) return NaN;
+      peak = Math.max(peak, value);
+      return peak > 0 ? value / peak - 1 : NaN;
+    });
+  };
+
+  const moneyWeighted = (startDate, startValue, endDate, endValue, flows) => {
+    const unavailable = {cumulative: NaN, annualized: NaN};
+    if (!(endDate > startDate) || !(startValue >= 0) || !Number.isFinite(endValue)) return unavailable;
+    const periodFlows = flows.filter(flow => flow.date > startDate && flow.date <= endDate);
+    if (periodFlows.some(flow => !Number.isFinite(flow.amount))) return unavailable;
+    const invested = startValue > 0 || periodFlows.some(flow => flow.amount > 0);
+    if (!invested) return unavailable;
+
+    const cash = new Map([[startDate, -startValue], [endDate, endValue]]);
+    for (const {date, amount} of periodFlows) cash.set(date, (cash.get(date) || 0) - amount);
+    const entries = [...cash].filter(([, amount]) => Math.abs(amount) >= .005).sort(([a], [b]) => a.localeCompare(b));
+    if (!entries.length) return {cumulative: 0, annualized: NaN};
+    // A zero NAV after a full withdrawal adds no capital event to the IRR period.
+    const first = Date.parse(entries[0][0]);
+    const last = Date.parse(entries[entries.length - 1][0]);
+    const year = 31557600000;
+    const duration = last - first;
+
+    if (!entries.some(([, amount]) => amount < 0)) {
+      if (startValue === 0 && periodFlows.every(flow => flow.date === endDate && flow.amount > 0)) {
+        return {cumulative: endValue / sum(periodFlows.map(flow => flow.amount)) - 1, annualized: NaN};
+      }
+      return unavailable;
+    }
+    if (!entries.some(([, amount]) => amount > 0) && endValue === 0 && entries[0][0] < endDate) {
+      return {cumulative: -1, annualized: -1};
+    }
+    if (entries.length === 2 && entries[0][1] < 0 && entries[1][1] > 0 && duration > 0) {
+      const logReturn = Math.log(entries[1][1] / -entries[0][1]);
+      return {cumulative: Math.expm1(logReturn), annualized: Math.expm1(logReturn * year / duration)};
+    }
+    if (duration > 0) {
+      const dated = entries.map(([date, amount]) => [(Date.parse(date) - first) / duration, amount]);
+      const valueAt = logReturn => sum(dated.map(([elapsed, amount]) => amount * Math.exp(-logReturn * elapsed)));
+      const atZero = valueAt(0);
+      if (Math.abs(atZero) < 1e-8) return {cumulative: 0, annualized: 0};
+      let outside = Math.sign(atZero) / 64;
+      while (Math.abs(outside) < 64 && Math.sign(valueAt(outside)) === Math.sign(atZero)) outside *= 2;
+      if (Math.sign(valueAt(outside)) !== Math.sign(atZero)) {
+        let inside = 0;
+        for (let i = 0; i < 55; i++) {
+          const middle = (inside + outside) / 2;
+          if (Math.sign(valueAt(middle)) === Math.sign(atZero)) inside = middle;
+          else outside = middle;
+        }
+        const logReturn = (inside + outside) / 2;
+        return {cumulative: Math.expm1(logReturn), annualized: Math.expm1(logReturn * year / duration)};
+      }
+    }
+    // A cash-flow sequence can have no useful IRR root. Use a period estimate
+    // for cumulative MWR and leave the XIRR field unavailable.
+    const end = Date.parse(endDate);
+    const from = startValue > 0 ? Date.parse(startDate) : first;
+    const elapsed = end - from;
+    const capital = startValue + sum(periodFlows.map(flow => flow.amount * (end - Date.parse(flow.date)) / elapsed));
+    const cumulative = elapsed > 0 && capital > 0 ? (endValue - startValue - sum(periodFlows.map(flow => flow.amount))) / capital : NaN;
+    return {cumulative, annualized: NaN};
+  };
+
+  const benchmarkWithFlows = (startDate, startValue, endDate, flows, closes) => {
+    if (!(startValue >= 0) || !(endDate > startDate) || !closes) return NaN;
+    const openingPrice = valueAtOrBefore(closes, startDate);
+    if (startValue > 0 && !(openingPrice > 0)) return NaN;
+    let units = startValue > 0 ? startValue / openingPrice : 0;
+    let cash = 0;
+    const daily = new Map();
+    for (const flow of flows) {
+      if (flow.date <= startDate || flow.date > endDate) continue;
+      if (!Number.isFinite(flow.amount)) return NaN;
+      daily.set(flow.date, (daily.get(flow.date) || 0) + flow.amount);
+    }
+    for (const [date, amount] of [...daily].sort(([a], [b]) => a.localeCompare(b))) {
+      if (!amount) continue;
+      const price = valueAtOrBefore(closes, date);
+      if (!(price > 0)) return NaN;
+      const balance = units * price + cash + amount;
+      // An excess withdrawal leaves a cash deficit that the next deposit repays.
+      units = Math.max(0, balance) / price;
+      cash = Math.min(0, balance);
+    }
+    const closingPrice = valueAtOrBefore(closes, endDate);
+    return closingPrice > 0 ? units * closingPrice + cash : NaN;
+  };
+
+  const lastMeasuredSpan = (values, segmentStarts, fundedPeriods, through = values.length - 1) => {
+    for (let end = through; end > 0;) {
+      if (!Number.isFinite(values[end])) { end--; continue; }
+      let start = end;
+      while (start > 0 && !segmentStarts[start] && Number.isFinite(values[start - 1])) start--;
+      if (values[start] > 0 && fundedPeriods.slice(start, end).some(Boolean)) {
+        return {start, end, cumulative: values[end] / values[start] - 1};
+      }
+      end = start - 1;
+    }
+    return null;
+  };
+
+  window.portfolioFlowTools = {analyze, positionTransfers, performanceForNav, rateLookup, drawdownSeries,
+    returnRiskMetrics, moneyWeighted, benchmarkWithFlows, lastMeasuredSpan};
 
   const previousModel = analyticsModel;
   analyticsModel = range => {
     const model = previousModel(range);
     const dates = model.dates || [];
     const portfolio = model.portfolio || [];
-    if (dates.length < 2) return model;
-
     const flowAnalysis = analyze(imported, {account: model.accountScope});
-    const {returns: pr, performance, netFlow, pnl} = performanceForNav(dates, portfolio, flowAnalysis);
+    const {returns: pr, performance, segmentStarts, fundedPeriods, intervalPnl, netFlow, pnl} = performanceForNav(dates, portfolio, flowAnalysis);
     const byDate = new Map(dates.map((date, index) => [date, performance[index]]));
+    let segment = 0;
+    const segments = new Map(dates.map((date, index) => [date, segment += Number(segmentStarts[index])]));
     const common = model.common || [];
     const pv = common.map(date => byDate.get(date));
-    const ddSeries = values => {
-      let high = -Infinity;
-      return values.map(value => {
-        if (!Number.isFinite(value)) return NaN;
-        high = Math.max(high, value);
-        return value / high - 1;
-      });
-    };
+    const commonSegmentStarts = common.map((date, index) => index > 0 && segments.get(date) !== segments.get(common[index - 1]));
+    const ddSeries = values => drawdownSeries(values, values === performance ? segmentStarts : values === pv ? commonSegmentStarts : []);
     const metric = values => {
-      const adjusted = values === portfolio ? performance : values;
-      const returns = values === portfolio ? pr : adjusted.slice(1).map((value, index) => value / adjusted[index] - 1);
-      const finite = returns.filter(Number.isFinite);
-      const drawdowns = ddSeries(adjusted).filter(Number.isFinite);
-      const years = adjusted.length > 1 ? (Date.parse(dates.at(-1)) - Date.parse(dates[0])) / 31557600000 : 0;
+      const start = values === portfolio ? Math.max(0, segmentStarts.lastIndexOf(true)) : 0;
+      const adjusted = values === portfolio ? performance.slice(start) : values;
+      const isPortfolio = values === portfolio;
+      const observationDates = isPortfolio ? dates.slice(start) : common;
+      const periods = isPortfolio ? fundedPeriods.slice(start) : adjusted.slice(1).map((value, index) => ({
+        result: value / adjusted[index] - 1,
+        duration: Date.parse(observationDates[index + 1]) - Date.parse(observationDates[index])
+      }));
+      const {volatility, sharpe} = returnRiskMetrics(periods);
+      const drawdowns = ddSeries(values === portfolio ? performance : adjusted).filter(Number.isFinite);
+      const years = (Date.parse(observationDates[observationDates.length - 1]) - Date.parse(observationDates[0])) / 31557600000;
       const first = adjusted[0];
       const last = adjusted.at(-1);
-      const cagr = years > 0 && first > 0 && last > 0 ? (last / first) ** (1 / years) - 1 : NaN;
-      const total = first > 0 && last > 0 ? last / first - 1 : NaN;
-      return [pct(cagr), pct(finite.length > 1 ? sd(finite) * Math.sqrt(252) : NaN), num(finite.length > 1 ? (avg(finite) - rf) / sd(finite) * Math.sqrt(252) : NaN), pct(drawdowns.length ? Math.min(...drawdowns) : NaN), pct(total)];
+      const total = periods.some(Boolean) && first > 0 && last >= 0 ? last / first - 1 : NaN;
+      const cagr = years > 0 ? (1 + total) ** (1 / years) - 1 : NaN;
+      return [pct(cagr), pct(volatility), num(sharpe), pct(drawdowns.length ? Math.min(...drawdowns) : NaN), pct(total)];
     };
-    return {...model, pr, rd: dates.slice(1), performance, pv, ddSeries, metric, flowAdjusted: true, flowAnalysis, netFlow, pnl};
+    const growth = values => values === pv ? pv : model.growth(values);
+    return {...model, pr, rd: dates.slice(1), performance, segmentStarts, commonSegmentStarts, fundedPeriods, intervalPnl,
+      pv, growth, ddSeries, metric, flowAdjusted: true, flowAnalysis, netFlow, pnl};
   };
 })();

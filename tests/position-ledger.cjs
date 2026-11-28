@@ -97,18 +97,104 @@ for (const [account, values] of [['A', [2991.72, 7.18]], ['B', [20, 3004.54]]]) 
 }
 const actualGain = performanceForNav(dates, [500, 10], analyze(cashActivity, {account: 'IBKR|A'}));
 assert.equal(actualGain.pnl, 10);
+assert.equal(actualGain.intervalPnl[0], 10);
 assert.equal(actualGain.performance[1], 102);
 const unpriced = performanceForNav(dates, [2991.72, 7.18], analyze([oldPosition, legacyNoMark], {account: 'IBKR|A'}));
 assert(Number.isNaN(unpriced.pnl));
+assert(Number.isNaN(unpriced.intervalPnl[0]));
 assert(Number.isNaN(unpriced.performance[1]));
 const laterInbound = {...cash[1], date: '2026-01-16'};
 const transit = performanceForNav([...dates, laterInbound.date], [500, 0, 500], analyze([cash[0], laterInbound]));
 assert.deepEqual(Array.from(transit.performance), [100, 100, 100]);
 assert.equal(transit.netFlow, 0);
 assert.equal(transit.pnl, 0);
+const marketDates = ['2026-01-13', '2026-01-14', '2026-01-15', '2026-01-16'];
+const afterDeposit = performanceForNav(marketDates, [1000, 800, 1300, 1170], analyze(cash, {account: 'IBKR|B'}));
+assert.deepEqual(Array.from(afterDeposit.performance), [100, 80, 80, 72]);
+assert.deepEqual(Array.from(afterDeposit.intervalPnl), [-200, 0, -130]);
+
+const fundingDates = ['2026-01-13', '2026-01-14', '2026-01-15', '2026-01-16', '2026-01-17'];
+const reFund = [{date: fundingDates[3], amount: 500}];
+const balancedExit = performanceForNav(fundingDates, [1000, 0, 0, 500, 550], {
+  externalFlows: [{date: fundingDates[1], amount: -1000}, ...reFund], unresolvedDates: []
+});
+assert.deepEqual(Array.from(balancedExit.performance, Math.round), [100, 100, 100, 100, 110]);
+assert.equal(balancedExit.segmentStarts.includes(true), false);
+const missingExit = performanceForNav(fundingDates, [1000, 0, 0, 500, 550], {
+  externalFlows: reFund, unresolvedDates: [fundingDates[1]]
+});
+assert.deepEqual(Array.from(missingExit.performance, Math.round), [100, NaN, NaN, 100, 110]);
+assert.equal(missingExit.segmentStarts[3], true);
+assert(Number.isNaN(missingExit.pnl));
+const wipeout = performanceForNav(fundingDates, [1000, 0, 0, 500, 450], {externalFlows: reFund, unresolvedDates: []});
+assert.deepEqual(Array.from(wipeout.performance), [100, 0, 0, 100, 90]);
+assert.equal(wipeout.segmentStarts[3], true);
+const drawdowns = context.window.portfolioFlowTools.drawdownSeries(wipeout.performance, wipeout.segmentStarts);
+assert.equal(drawdowns[1], -1);
+assert.equal(drawdowns[3], 0);
+assert(Math.abs(drawdowns[4] + 0.1) < 1e-12);
+
+const missingFundingDate = performanceForNav(fundingDates, [1000, 0, 0, 500, 550], {
+  externalFlows: [{date: fundingDates[1], amount: -1000}], unresolvedDates: []
+});
+assert.equal(missingFundingDate.segmentStarts[3], true);
+assert(Math.abs(missingFundingDate.performance[4] - 110) < 1e-12);
+const stockRefill = row('A', fundingDates[3], 'Transfer', 5, {
+  type: 'ACATS', direction: 'IN', assetCategory: 'STK', positionAmountInBase: '500'
+});
+const cashExit = {...cash[0], date: fundingDates[1], fields: {...cash[0].fields, cashTransfer: '-1000'}};
+const mixedRefill = performanceForNav(fundingDates, [1000, 0, 0, 500, 550], analyze([cashExit, stockRefill], {account: 'IBKR|A'}));
+assert.deepEqual(Array.from(mixedRefill.performance, Math.round), [100, 100, 100, 100, 110]);
 const newlyFunded = performanceForNav(dates, [0, 510], analyze(cashActivity, {account: 'IBKR|B'}));
 assert.equal(newlyFunded.pnl, 10);
 assert.equal(newlyFunded.performance[1], 102);
+const dormant = performanceForNav(fundingDates, [0, 0, 0, 0, 0], {externalFlows: [], unresolvedDates: []});
+assert(dormant.fundedPeriods.every(period => period === null));
+assert.deepEqual(balancedExit.fundedPeriods.map(Boolean).join(','), 'true,false,false,true');
+const firstFundedGain = performanceForNav(fundingDates, [1000, 0, 0, 510, 510], {
+  externalFlows: reFund, unresolvedDates: [fundingDates[1]]
+});
+assert.equal(firstFundedGain.segmentStarts[2], true);
+assert.equal(firstFundedGain.performance[3], 102);
+
+const {moneyWeighted, benchmarkWithFlows, lastMeasuredSpan} = context.window.portfolioFlowTools;
+const near = (actual, expected) => assert(Math.abs(actual - expected) < 1e-10, `${actual} should equal ${expected}`);
+const [start, gain, exit, idle, end] = fundingDates;
+const fullWithdrawal = [{date: exit, amount: -1100}];
+const atWithdrawal = moneyWeighted(start, 1000, exit, 0, fullWithdrawal);
+const afterWithdrawal = moneyWeighted(start, 1000, end, 0, fullWithdrawal);
+near(afterWithdrawal.cumulative, .1);
+assert.equal(afterWithdrawal.annualized, atWithdrawal.annualized);
+const twoFundedSpans = performanceForNav(fundingDates, [1000, 1100, 0, 500, 550], {
+  externalFlows: fullWithdrawal.concat(reFund), unresolvedDates: []
+});
+assert.deepEqual(Array.from(twoFundedSpans.performance, Math.round), [100, 110, 110, 110, 121]);
+near(lastMeasuredSpan(twoFundedSpans.performance, twoFundedSpans.segmentStarts, twoFundedSpans.fundedPeriods).cumulative, .21);
+const unknownExit = performanceForNav(fundingDates, [1000, 1100, 0, 0, 500], {
+  externalFlows: [{date: end, amount: 500}], unresolvedDates: [exit]
+});
+const priorReturn = lastMeasuredSpan(unknownExit.performance, unknownExit.segmentStarts, unknownExit.fundedPeriods);
+assert.equal(priorReturn.end, 1);
+near(priorReturn.cumulative, .1);
+
+const benchmarkCloses = {[start]: 100, [gain]: 105, [exit]: 108, [end]: 110};
+const datedFlows = [{date: gain, amount: 210}, {date: idle, amount: -108}];
+const endingBenchmark = benchmarkWithFlows(start, 1000, end, datedFlows, benchmarkCloses);
+near(endingBenchmark, 1210);
+const benchmarkReturn = moneyWeighted(start, 1000, end, endingBenchmark, datedFlows);
+const dailyGrowth = (1 + benchmarkReturn.cumulative) ** .25;
+near(-1000 - 210 / dailyGrowth + 108 / dailyGrowth ** 3 + 1210 / dailyGrowth ** 4, 0);
+assert(Number.isFinite(benchmarkReturn.annualized));
+near(benchmarkWithFlows(start, 1000, exit, fullWithdrawal, benchmarkCloses), -20);
+assert(Number.isNaN(benchmarkWithFlows(start, 1000, end, datedFlows, {[gain]: 105})));
+
+const {returnRiskMetrics} = context.window.portfolioFlowTools;
+const risk = returns => returnRiskMetrics(returns.map(result => ({result, duration: 86400000})));
+assert(Number.isNaN(returnRiskMetrics(dormant.fundedPeriods).sharpe));
+assert.equal(risk([0, 0, 0]).volatility, 0);
+assert(Number.isNaN(risk([0, 0, 0]).sharpe));
+assert(Number.isNaN(risk([1e-9, -1e-9, 0]).sharpe));
+assert(risk([-.02, .005, -.01]).sharpe < 0);
 
 const brokerSnapshot = {...snapshot, fields: {...snapshot.fields, costBasisMoney: '', fifoPnlUnrealized: '200'}};
 assert.equal(reconstruct([brokerSnapshot])[0].cost, 800);
