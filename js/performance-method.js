@@ -1,25 +1,10 @@
 (() => {
   let returnMethod = 'mwr';
-  let selectedPerformanceAccount = 'all';
   const previousRender = renderAnalyticsExperience;
 
-  document.addEventListener('click', event => {
-    const button = event.target.closest('#analytics [data-performance-account], #analytics [data-dashboard-account]');
-    if (button) selectedPerformanceAccount = button.dataset.performanceAccount || button.dataset.dashboardAccount || 'all';
-  }, true);
-
-  const scopedRecords = () => {
-    const selected = selectedPerformanceAccount;
-    if (selected === 'all') return imported;
-    return imported.filter(record => {
-      const account = record.fields?.accountLabel || record.fields?.statementSlot || 'Default';
-      return `${record.broker}|${account}` === selected;
-    });
-  };
-
-  const externalFlows = () => {
-    const records = scopedRecords();
-    if (window.portfolioFlowTools) return window.portfolioFlowTools.analyze(records).externalFlows;
+  const flowAnalysis = account => {
+    const records = recordsForAccount(imported, account || 'all');
+    if (window.portfolioFlowTools) return window.portfolioFlowTools.analyze(records);
     const fxHistory = new Map();
     records.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach(record => {
       const currency = String(record.currency || record.fields?.fromCurrency || '').toUpperCase();
@@ -41,7 +26,7 @@
       return (fxHistory.get(currency) || []).filter(([value]) => value <= date).at(-1)?.[1];
     };
 
-    return records.flatMap(record => {
+    const externalFlows = records.flatMap(record => {
       const type = String(record.type || '');
       const deposit = /deposit/i.test(type);
       const withdrawal = /withdrawal/i.test(type);
@@ -55,6 +40,13 @@
       if (withdrawal && !deposit) amount = -Math.abs(amount);
       return [{date, amount: amount * rate}];
     });
+    return {externalFlows, unresolvedDates: []};
+  };
+
+  const performanceFlows = (from, to, account) => {
+    const {externalFlows, unresolvedDates} = flowAnalysis(account);
+    const unresolved = unresolvedDates.map(date => ({date, amount: NaN}));
+    return [...externalFlows, ...unresolved].filter(flow => flow.date > from && flow.date <= to);
   };
 
   const modifiedDietz = (dates, values, flows, startIndex, endIndex) => {
@@ -70,27 +62,35 @@
       return total + weight * flow.amount;
     }, 0);
     const denominator = values[startIndex] + weightedFlow;
-    return denominator ? (values[endIndex] - values[startIndex] - netFlow) / denominator : NaN;
+    return denominator > 0 ? (values[endIndex] - values[startIndex] - netFlow) / denominator : NaN;
   };
 
   const moneyWeightedReturn = (dates, values, flows, startIndex, endIndex) => {
     if (endIndex <= startIndex || !Number.isFinite(values[startIndex]) || !Number.isFinite(values[endIndex])) return NaN;
     const startDate = dates[startIndex];
     const endDate = dates[endIndex];
+    if (flows.some(flow => !Number.isFinite(flow.amount) && flow.date > startDate && flow.date <= endDate)) return NaN;
     const startTime = Date.parse(startDate);
     const endTime = Date.parse(endDate);
     const years = (endTime - startTime) / 31557600000;
-    if (!(years > 0) || !(values[startIndex] > 0) || !(values[endIndex] >= 0)) return NaN;
+    if (!(years > 0) || !(values[startIndex] >= 0) || !(values[endIndex] >= 0)) return NaN;
 
     const cashFlows = new Map([[startDate, -values[startIndex]], [endDate, values[endIndex]]]);
     flows
       .filter(flow => flow.date > startDate && flow.date <= endDate && Number.isFinite(flow.amount))
       .forEach(flow => cashFlows.set(flow.date, (cashFlows.get(flow.date) || 0) - flow.amount));
-    const entries = [...cashFlows].sort(([a], [b]) => a.localeCompare(b));
-    const valueAt = rate => entries.reduce((total, [date, amount]) => {
-      const elapsed = (Date.parse(date) - startTime) / 31557600000;
-      return total + amount / (1 + rate) ** elapsed;
-    }, 0);
+    const entries = [...cashFlows].filter(([, amount]) => Math.abs(amount) >= .005).sort(([a], [b]) => a.localeCompare(b));
+    if (!entries.length) return 0;
+    if (!entries.some(([, amount]) => amount < 0)) return NaN;
+    if (!entries.some(([, amount]) => amount > 0)) {
+      if (values[endIndex] === 0 && entries.some(([date]) => date < endDate)) return -1;
+      return modifiedDietz(dates, values, flows, startIndex, endIndex);
+    }
+    const timedEntries = entries.map(([date, amount]) => [(Date.parse(date) - startTime) / 31557600000, amount]);
+    const valueAt = rate => {
+      const logRate = Math.log1p(rate);
+      return timedEntries.reduce((total, [elapsed, amount]) => total + amount * Math.exp(-logRate * elapsed), 0);
+    };
 
     let low = -.999999;
     let high = 1;
@@ -103,9 +103,12 @@
     if (!Number.isFinite(lowValue) || !Number.isFinite(highValue) || Math.sign(lowValue) === Math.sign(highValue)) {
       return modifiedDietz(dates, values, flows, startIndex, endIndex);
     }
-    for (let iteration = 0; iteration < 120; iteration += 1) {
+    for (let iteration = 0; iteration < 55; iteration += 1) {
       const middle = (low + high) / 2;
       const middleValue = valueAt(middle);
+      if (Math.abs(middleValue) < 1e-8 || middle === low || middle === high) {
+        return Math.expm1(Math.log1p(middle) * years);
+      }
       if (Math.sign(lowValue) === Math.sign(middleValue)) {
         low = middle;
         lowValue = middleValue;
@@ -117,12 +120,9 @@
     return annualized > -1 ? Math.expm1(Math.log1p(annualized) * years) : NaN;
   };
 
-  const mwrModel = analytics => {
+  const mwrModel = (analytics, flows) => {
     const dates = analytics.dates;
     const values = analytics.portfolio;
-    const flows = dates.length
-      ? externalFlows().filter(flow => flow.date > dates[0] && flow.date <= dates.at(-1))
-      : [];
     const performance = values.map((_, index) => index ? 100 * (1 + moneyWeightedReturn(dates, values, flows, 0, index)) : 100);
     const returns = performance.slice(1).map((value, index) => value / performance[index] - 1);
     const monthlyReturns = Array(returns.length).fill(0);
@@ -137,12 +137,11 @@
       const last = intervals.at(-1);
       monthlyReturns[last] = moneyWeightedReturn(dates, values, flows, first, last + 1);
     });
-    return {performance, returns, monthlyReturns, flowCount: flows.length};
+    return {performance, returns, monthlyReturns};
   };
 
   const totalReturn = values => {
-    const finite = values.filter(Number.isFinite);
-    return finite.length > 1 && finite[0] !== 0 ? pct(finite.at(-1) / finite[0] - 1) : '—';
+    return values.length > 1 && values[0] !== 0 ? pct(values.at(-1) / values[0] - 1) : '—';
   };
 
   const feeRate = (record, currency) => {
@@ -155,7 +154,7 @@
     const priceDate = Object.keys(series).filter(item => item <= date).sort().at(-1);
     const uploaded = n(series[priceDate]);
     if (uploaded > 0) return uploaded;
-    const historical = scopedRecords()
+    const historical = fullLedger(imported)
       .filter(item => String(item.currency || item.fields?.fromCurrency || '').toUpperCase() === currency && day(item.date) <= date)
       .map(item => n(item.fields?.fxRateToBase || (item.type === 'ConversionRate' && item.fields?.toCurrency === 'EUR' ? item.fields?.rate : NaN)))
       .filter(value => value > 0)
@@ -176,7 +175,7 @@
     return {amount, currency: record.fields?.ibCommissionCurrency || record.currency};
   };
 
-  const addAbsoluteValueCards = (top, analytics) => {
+  const addAbsoluteValueCards = (top, analytics, flows) => {
     if (!top) return;
     top.querySelector('.absolute-value-cards')?.remove();
     const dates = analytics.dates || [];
@@ -185,13 +184,10 @@
     const endDate = dates.at(-1);
     const startValue = values[0];
     const endValue = values.at(-1);
-    const flows = dates.length
-      ? externalFlows().filter(flow => flow.date > startDate && flow.date <= endDate)
-      : [];
     const netFlows = flows.reduce((total, flow) => total + flow.amount, 0);
     const investment = Number.isFinite(startValue) ? startValue + netFlows : NaN;
     const absoluteReturn = Number.isFinite(startValue) && Number.isFinite(endValue) ? endValue - startValue - netFlows : NaN;
-    const feeSummary = scopedRecords().reduce((summary, record) => {
+    const feeSummary = recordsForAccount(imported, analytics.accountScope || 'all').reduce((summary, record) => {
       const date = day(record.date);
       if (!startDate || !endDate || date < startDate || date > endDate) return summary;
       const fee = feeValue(record);
@@ -242,24 +238,30 @@
   renderAnalyticsExperience = range => {
     previousRender(range);
     const analytics = analyticsModel(range);
-    const mwr = mwrModel(analytics);
+    const flows = analytics.dates.length ? performanceFlows(analytics.dates[0], analytics.dates.at(-1), analytics.accountScope) : [];
+    const flowCount = flows.filter(flow => Number.isFinite(flow.amount)).length;
+    const mwr = returnMethod === 'mwr' ? mwrModel(analytics, flows) : null;
     const performance = returnMethod === 'twr' ? analytics.performance : mwr.performance;
     const returns = returnMethod === 'twr' ? analytics.pr : mwr.returns;
     const monthlyReturns = returnMethod === 'twr' ? analytics.pr : mwr.monthlyReturns;
     const methodLabel = returnMethod.toUpperCase();
     addMethodSelector();
     const methodStatus = document.querySelector('#analytics [data-return-method-status]');
-    if (methodStatus) methodStatus.textContent = returnMethod === 'mwr'
-      ? `${mwr.flowCount} recognized external cash ${mwr.flowCount === 1 ? 'flow' : 'flows'} · XIRR`
-      : 'External flows neutralized between valuation dates';
+    if (methodStatus) {
+      if (analytics.dates.length < 2) methodStatus.textContent = 'Return needs at least two dated NAV observations.';
+      else if (flowCount < flows.length) methodStatus.textContent = 'A transfer in this period is missing a market value or exchange rate.';
+      else methodStatus.textContent = returnMethod === 'mwr'
+        ? `${flowCount} recognized external cash ${flowCount === 1 ? 'flow' : 'flows'} · XIRR`
+        : 'External flows neutralized between valuation dates';
+    }
 
     const sections = [...document.querySelectorAll('#analytics .report-section')];
     const find = title => sections.find(section => section.querySelector('h2')?.textContent === title);
     const top = find('Performance');
-    const cards = top?.querySelectorAll('.performance-cards:first-of-type .metric-card');
+    const cards = top?.querySelector('.performance-cards:not(.relative-metrics)')?.querySelectorAll('.metric-card');
     const metrics = comparisonMetrics(performance, analytics.dates);
     const total = totalReturn(performance);
-    [metrics[0], metrics[1], metrics[2], metrics[4], total].forEach((value, index) => {
+    [total, metrics[0], metrics[1], metrics[2], metrics[4]].forEach((value, index) => {
       const card = cards?.[index];
       if (!card) return;
       const strong = card.querySelector('strong');
@@ -267,16 +269,16 @@
       if (strong) {
         strong.textContent = value;
         strong.classList.toggle('negative', String(value).startsWith('-'));
-        strong.classList.toggle('positive', !String(value).startsWith('-') && !['—', 'NaN'].includes(String(value)) && (index === 0 || index === 4));
+        strong.classList.toggle('positive', !String(value).startsWith('-') && !['—', 'NaN'].includes(String(value)) && (index === 0 || index === 1));
       }
       if (context) context.textContent = `Portfolio · ${methodLabel} · selected period`;
     });
     const relativeMetrics = top?.querySelector('.relative-metrics');
     if (relativeMetrics) relativeMetrics.hidden = returnMethod === 'mwr';
-    addAbsoluteValueCards(top, analytics);
+    addAbsoluteValueCards(top, analytics, flows);
 
     const strategy = find('Strategy comparison')?.querySelector('.report-panel');
-    if (strategy) strategy.innerHTML = table(['Strategy','CAGR','Volatility','Sharpe','Sortino','Maximum drawdown','Wealth multiple'],[[`Portfolio · ${methodLabel}`,...metrics],['^GSPC',...comparisonMetrics(analytics.bv,analytics.common)]]);
+    if (strategy) strategy.innerHTML = table(['Strategy','Total return','Annualized return','Volatility','Sharpe','Sortino','Maximum drawdown','Wealth multiple'],[[`Portfolio · ${methodLabel}`,total,...metrics],['^GSPC',totalReturn(analytics.bv),...comparisonMetrics(analytics.bv,analytics.common)]]);
 
     const monthly = find('Monthly returns');
     const monthlyPanel = monthly?.querySelector('.exact-panel');
@@ -322,5 +324,4 @@
   const style = document.createElement('style');
   style.textContent = '.return-method-selector{display:flex;align-items:center;justify-content:space-between;gap:18px;margin:0 0 18px;padding:14px 16px;border:1px solid #dfe7eb;border-radius:9px;background:#fff}.return-method-selector>div:first-child{display:grid;grid-template-columns:auto auto;align-items:baseline;gap:2px 10px}.return-method-selector strong{font-size:13px}.return-method-selector small{grid-column:1/-1;color:#71828c;font-size:11px}.return-method-selector .periods{flex-wrap:nowrap}@media(max-width:600px){.return-method-selector{align-items:flex-start;flex-direction:column}.return-method-selector .periods{width:100%}.return-method-selector .periods button{flex:1}}';
   document.head.append(style);
-  renderAnalyticsExperience(analyticsRange);
 })();

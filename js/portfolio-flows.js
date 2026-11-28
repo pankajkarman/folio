@@ -27,258 +27,270 @@
     return match >= 0 ? entries[match][1] : NaN;
   };
 
-  const accountKey = record => {
-    const account = record.fields?.accountLabel || record.fields?.statementSlot;
-    return account ? `${record.broker || 'Unknown'}|${account}` : '';
+  const cleanAccount = value => String(value || '').trim().replace(/^[-–—]+|[-–—]+$/g, '').trim();
+  const sameAccount = (left, right) => left.toLowerCase() === right.toLowerCase();
+  const accountReference = (record, value) => {
+    const label = cleanAccount(value);
+    return record.broker === 'IBKR' ? label.match(/\bU\d+\b/i)?.[0] || label : label;
+  };
+  const transferDate = record => day(record.fields?.date || record.date);
+  const movement = record => {
+    const fields = record.fields || {};
+    const tradeTransfer = record.type === 'TradeTransfer';
+    const explicit = tradeTransfer || /^transfer$/i.test(record.type);
+    const text = `${record.type} ${fields.description || ''}`;
+    const cashActivity = /deposit|withdrawal/i.test(record.type);
+    const described = text.match(/\btransfer\s+from\s+(.+?)\s+to\s+(.+)$/i);
+    const oneSided = text.match(/\btransfer\s+(from|to)\s+(.+)$/i);
+    if (!explicit && !/transfer|journal|position move|delivery/i.test(record.type) && !cashActivity) return null;
+    const quantity = n(record.quantity || fields.quantity || fields.position);
+    const cash = !tradeTransfer && (cashActivity || String(fields.assetCategory).toUpperCase() === 'CASH' ||
+      (!fields.assetCategory && !quantity && (Number.isFinite(n(record.amount || fields.amount)) ||
+        Math.abs(n(fields.cashTransfer)) > 0 || /^(cash)?$/i.test(holdingSymbol(record)))));
+    const direction = String(fields.direction || '').trim().toUpperCase();
+    const owner = ledgerAccount(record);
+    const internalTransfer = /\binternal\b/i.test(`${text} ${fields.type || fields.transactionType || ''}`) || !!described;
+    const source = accountReference(record, described?.[1]);
+    const destination = accountReference(record, described?.[2]);
+    const executionSide = String(fields.deliveredReceived || '').trim().toUpperCase();
+    let side = /^(DELIVERED|D)$/.test(executionSide) ? 'OUT' : /^(RECEIVED|R)$/.test(executionSide) ? 'IN' : '';
+    if (!side && /^(OUT|OUTBOUND|TO)$/.test(direction)) side = 'OUT';
+    if (!side && /^(IN|INBOUND|FROM)$/.test(direction)) side = 'IN';
+    if (!side && described) {
+      if (sameAccount(accountReference(record, owner), source)) side = 'OUT';
+      else if (sameAccount(accountReference(record, owner), destination)) side = 'IN';
+    }
+    if (!side && !described && oneSided) side = oneSided[1].toLowerCase() === 'to' ? 'OUT' : 'IN';
+    const deposit = /deposit/i.test(record.type);
+    const withdrawal = /withdrawal/i.test(record.type);
+    if (!side && (withdrawal && !deposit || /\b(out|outgoing|delivered)\b/i.test(text))) side = 'OUT';
+    if (!side && (deposit && !withdrawal || /\b(in|incoming|received)\b/i.test(text))) side = 'IN';
+    const signed = cash ? n(fields.cashTransfer || record.amount || fields.amount)
+      : quantity || n(fields.positionAmountInBase || fields.positionAmount || record.amount);
+    if (!side) side = signed < 0 ? 'OUT' : 'IN';
+    const structuredContra = accountReference(record, fields.account || fields.transferAccount || fields.brokerAccount);
+    const describedContra = described ? (side === 'OUT' ? destination : source) : accountReference(record, oneSided?.[2]);
+    const contra = structuredContra || describedContra;
+    // Broker account identity wins over a human-readable label in a description.
+    // Some old Transfer imports used the contra account as their only account label.
+    const legacyContraLabel = record.type === 'Transfer' && !fields.accountId && structuredContra && sameAccount(owner, structuredContra);
+    const describedOwner = side === 'OUT' ? source : destination;
+    const account = legacyContraLabel && describedOwner ? describedOwner : owner;
+    const other = sameAccount(contra, accountReference(record, account)) ? '' : contra;
+    const date = (cashActivity || tradeTransfer) && fields.reportDate ? day(fields.reportDate) : transferDate(record);
+    return {record, date, account, contra: other, side,
+      cash, cashActivity, quantity: Math.abs(quantity), explicit, tradeTransfer, internal: internalTransfer};
   };
 
   const rateLookup = records => {
+    const cache = typeof portfolioRenderCache === 'undefined' ? null : portfolioRenderCache;
+    if (cache?.rates?.records === records) return cache.rates.lookup;
     const history = new Map();
-    records.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach(record => {
+    records.forEach(record => {
       const currency = String(record.currency || record.fields?.fromCurrency || '').toUpperCase();
       let rate = n(record.fields?.fxRateToBase);
+      if (record.fields?.baseCurrency && record.fields.baseCurrency !== 'EUR') rate = NaN;
       if (record.type === 'ConversionRate' && record.fields?.toCurrency === 'EUR') rate = n(record.fields?.rate);
       if (!currency || !(rate > 0)) return;
       if (!history.has(currency)) history.set(currency, []);
       history.get(currency).push([day(record.date), rate]);
     });
-    return (currency, date) => {
+    for (const entries of history.values()) entries.sort((a, b) => a[0].localeCompare(b[0]));
+    const lookup = (currency, date) => {
       currency = String(currency || '').toUpperCase();
       if (currency === 'EUR') return 1;
       const uploadedRate = valueAtOrBefore(prices[`FX:${currency}`], date);
       if (uploadedRate > 0) return uploadedRate;
       return historyValueAt(history.get(currency) || [], date);
     };
+    if (cache) cache.rates = {records, lookup};
+    return lookup;
   };
 
-  const priceAt = (symbol, date) => {
-    return valueAtOrBefore(prices[String(symbol || '').toUpperCase()], date);
+  const transferValue = (leg, rateAt) => {
+    const {record, date, cash, quantity, explicit} = leg;
+    const fields = record.fields || {};
+    const currency = String(record.currency || '').toUpperCase();
+    const base = String(fields.baseCurrency || 'EUR').toUpperCase();
+    const baseValue = Math.abs(n(fields.positionAmountInBase));
+    if (!cash && baseValue > 0) {
+      const rate = rateAt(base, date);
+      if (rate > 0) return baseValue * rate;
+    }
+    const directRate = n(fields.fxRateToBase);
+    const toBase = rateAt(base, date);
+    const rate = currency === 'EUR' ? 1 : directRate > 0 && toBase > 0 ? directRate * toBase : rateAt(currency, date);
+    let value = cash ? Math.abs(n(fields.cashTransfer)) : Math.abs(n(fields.positionAmount));
+    if (!(value > 0) && cash) value = Math.abs(n(record.amount || fields.amount));
+    if (!(value > 0) && !cash) {
+      const multiplier = n(fields.multiplier) > 0 ? n(fields.multiplier) : 1;
+      const transferPrice = n(fields.transferPrice || fields.closePrice || fields.tradePrice);
+      const price = transferPrice > 0 ? transferPrice : valueAtOrBefore(prices[holdingSymbol(record)], date);
+      value = price * quantity * multiplier;
+      if (leg.tradeTransfer && !(value > 0)) {
+        const reported = Math.abs(n(fields.netTradeMoneyInBase));
+        if (reported > 0 && toBase > 0) return reported * toBase;
+        value = Math.abs(n(fields.netTradeMoney || fields.tradeMoney));
+      }
+      if (!(value > 0) && !explicit) value = Math.abs(n(record.amount));
+    }
+    return (cash ? value >= 0 : value > 0) && rate > 0 ? value * rate : NaN;
   };
 
-  const flowCandidates = records => {
+  const reportedTransfers = records => {
+    const cache = typeof portfolioRenderCache === 'undefined' ? null : portfolioRenderCache;
+    if (cache?.transfers?.records === records) return cache.transfers.result;
+    const knownAccounts = new Map(records.map(record => [
+      `${record.broker}|${accountReference(record, ledgerAccount(record))}`.toLowerCase(), ledgerAccount(record)
+    ]));
+    const seen = new Set();
+    const allLegs = records.map(movement).filter(leg => {
+      if (!leg) return false;
+      const id = leg.record.fields?.transactionID;
+      if (!id || id === '0') return true;
+      const key = JSON.stringify([ledgerAccountKey(leg.record), id, leg.side, leg.explicit]);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const accountKey = (leg, account = leg.account) => leg.record.broker + '|' + account;
+    const ownerKey = leg => accountKey(leg).toLowerCase();
+    const known = (leg, account) => knownAccounts.get(accountKey(leg, accountReference(leg.record, account)).toLowerCase());
+    for (const leg of allLegs) {
+      leg.account = known(leg, leg.account) || leg.account;
+      leg.contra = known(leg, leg.contra) || leg.contra;
+    }
+
     const rateAt = rateLookup(records);
-    return records.flatMap(record => {
-      const type = String(record.type || '');
-      const text = `${type} ${record.symbol || ''} ${record.fields?.description || ''}`.toLowerCase();
-      const deposit = /deposit|incoming|transfer in|received|journal in/.test(text);
-      const withdrawal = /withdraw|outgoing|transfer out|delivered|journal out/.test(text);
-      const transfer = /transfer|journal|position move|delivery/.test(text);
-      if (!deposit && !withdrawal && !transfer) return [];
-
-      const date = day(record.date);
-      const currency = String(record.currency || '').toUpperCase();
-      const rate = rateAt(currency, date);
-      if (!(rate > 0)) return [];
-
-      const quantity = n(record.quantity || record.fields?.quantity || record.fields?.position);
-      let amount = n(record.amount || record.fields?.proceeds || record.fields?.positionValue);
-      if (!Number.isFinite(amount) || amount === 0) {
-        const price = priceAt(record.symbol, date);
-        if (Number.isFinite(quantity) && price > 0) amount = Math.abs(quantity * price);
-      }
-      if (!Number.isFinite(amount) || amount === 0) return [];
-
-      if (deposit && !withdrawal) amount = Math.abs(amount);
-      else if (withdrawal && !deposit) amount = -Math.abs(amount);
-      else if (transfer && Number.isFinite(quantity) && quantity !== 0) amount = Math.sign(quantity) * Math.abs(amount);
-
-      return [{
-        date,
-        amount: amount * rate,
-        nativeAmount: amount,
-        currency,
-        account: accountKey(record),
-        transfer,
-        text
-      }];
-    });
-  };
-
-  const pairInternalTransfers = candidates => {
-    const paired = new Set();
-    const ordered = candidates.map((flow, index) => ({...flow, index})).sort((a, b) => a.date.localeCompare(b.date));
-    ordered.forEach((flow, position) => {
-      if (paired.has(flow.index)) return;
-      let match;
-      for (let index = position + 1; index < ordered.length; index += 1) {
-        const other = ordered[index];
-        const days = (Date.parse(other.date) - Date.parse(flow.date)) / 86400000;
-        if (days > 5) break;
-        if (paired.has(other.index) || Math.sign(flow.amount) === Math.sign(other.amount)) continue;
-        const tolerance = Math.max(1, Math.abs(flow.amount) * .01);
-        const sameValue = Math.abs(Math.abs(flow.amount) - Math.abs(other.amount)) <= tolerance;
-        const differentKnownAccounts = flow.account && other.account && flow.account !== other.account;
-        if (sameValue && flow.currency === other.currency && (differentKnownAccounts || (flow.transfer && other.transfer))) {
-          match = other;
-          break;
-        }
-      }
+    const size = leg => leg.cash ? Math.abs(n(leg.record.fields?.cashTransfer || leg.record.amount)) : leg.quantity;
+    const contract = leg => String(leg.record.fields?.conid || '');
+    const sameInstrument = (left, right) => left.cash === right.cash && left.record.currency === right.record.currency &&
+      (left.cash || (contract(left) && contract(right) ? contract(left) === contract(right) : holdingSymbol(left.record) === holdingSymbol(right.record)));
+    // The same movement can appear in Transfers and in a second Flex section.
+    // Match same-account, same-side reports one-for-one.
+    const duplicates = new Set();
+    for (const leg of allLegs) {
+      if (leg.record.type !== 'Transfer') continue;
+      const match = allLegs.find(other => (leg.cash ? other.cashActivity : other.tradeTransfer) && !duplicates.has(other) &&
+        ownerKey(leg) === ownerKey(other) && leg.side === other.side && leg.date === other.date &&
+        sameInstrument(leg, other) && Math.abs(size(leg) - size(other)) < (leg.cash ? .005 : 1e-8));
       if (match) {
-        paired.add(flow.index);
-        paired.add(match.index);
+        duplicates.add(match);
+        leg.duplicate = match;
+        if (!leg.contra) leg.contra = match.contra;
       }
-    });
-    return paired;
-  };
-
-  const analyze = records => {
-    const candidates = flowCandidates(records);
-    const internal = pairInternalTransfers(candidates);
-    const clean = flow => ({date: flow.date, amount: flow.amount});
-    return {
-      twrFlows: candidates.map(clean),
-      externalFlows: candidates.filter((_, index) => !internal.has(index)).map(clean),
-      internalTransferLegs: internal.size,
-      unresolvedTransfers: records.filter(record => /transfer|journal|position move|delivery/i.test(String(record.type || ''))).length - candidates.filter(flow => flow.transfer).length
+    }
+    const legs = allLegs.filter(leg => !duplicates.has(leg));
+    const compatible = (left, right) => {
+      if (left.side === right.side || ownerKey(left) === ownerKey(right) || !sameInstrument(left, right)) return false;
+      if (left.contra && !sameAccount(left.contra, right.account)) return false;
+      if (right.contra && !sameAccount(right.contra, left.account)) return false;
+      const namedPair = left.contra && right.contra || left.contra && right.cashActivity || right.contra && left.cashActivity;
+      if ((left.explicit || right.explicit) && !namedPair && !(left.internal && right.internal)) return false;
+      const sameDate = left.date === right.date;
+      const sameReference = left.record.fields?.transactionID && left.record.fields.transactionID === right.record.fields?.transactionID;
+      const dayGap = Math.abs(Date.parse(left.date) - Date.parse(right.date)) / 86400000;
+      return (sameDate || (dayGap <= 5 && (sameReference || left.contra && right.contra))) &&
+        Math.abs(size(left) - size(right)) < (left.cash ? .005 : 1e-8);
     };
-  };
+    const reportedValue = item => {
+      const value = transferValue(item, rateAt);
+      return value > 0 || !item.duplicate ? value : transferValue(item.duplicate, rateAt);
+    };
 
-  const positionTransfers = records => {
-    const legs = records.flatMap((record, index) => {
-      const type = String(record.type || '');
-      const text = `${type} ${record.fields?.description || ''}`.toLowerCase();
-      if (!/transfer|journal|position move|delivery/.test(text) || !record.symbol) return [];
-      let quantity = n(record.quantity || record.fields?.quantity || record.fields?.position);
-      if (!Number.isFinite(quantity) || quantity === 0) return [];
-      if (/out|deliver|withdraw|journal out/.test(text)) quantity = -Math.abs(quantity);
-      else if (/\bin\b|receive|deposit|journal in/.test(text)) quantity = Math.abs(quantity);
-      return [{
-        index,
-        record,
-        broker: String(record.broker || 'Unknown'),
-        account: record.fields?.statementSlot || record.fields?.accountLabel || 'Default',
-        symbol: String(record.symbol),
-        currency: String(record.currency || ''),
-        date: day(record.date),
-        quantity
-      }];
-    });
-
-    const paired = new Set();
-    let pairNumber = 0;
-    legs.forEach((leg, index) => {
-      if (paired.has(leg.index)) return;
-      const match = legs.slice(index + 1).find(other => {
-        if (paired.has(other.index) || Math.sign(leg.quantity) === Math.sign(other.quantity)) return false;
-        const days = Math.abs(Date.parse(leg.date) - Date.parse(other.date)) / 86400000;
-        const tolerance = Math.max(1e-8, Math.abs(leg.quantity) * 1e-6);
-        return leg.symbol === other.symbol && leg.currency === other.currency && (leg.broker !== other.broker || leg.account !== other.account) && days <= 5 && Math.abs(Math.abs(leg.quantity) - Math.abs(other.quantity)) <= tolerance;
+    const consumed = new Set();
+    const transfers = [];
+    for (const [index, leg] of legs.entries()) {
+      if (consumed.has(leg)) continue;
+      const matches = legs.slice(index + 1).filter(other => !consumed.has(other) && compatible(leg, other));
+      const match = matches.find(other => leg.date === other.date) || (matches.length === 1 ? matches[0] : null);
+      const amount = reportedValue(leg);
+      leg.value = amount;
+      const pair = [leg];
+      if (match) {
+        consumed.add(match);
+        const matchValue = reportedValue(match);
+        match.value = Number.isFinite(matchValue) ? matchValue : amount;
+        if (!Number.isFinite(leg.value)) leg.value = matchValue;
+        pair.push(match);
+      } else if (leg.contra && !sameAccount(leg.account, leg.contra)) {
+        pair.push({...leg, account: leg.contra, side: leg.side === 'OUT' ? 'IN' : 'OUT', synthetic: true});
+      }
+      pair.forEach(item => {
+        item.inLedger = !!known(item, item.account);
+        item.pairId = transfers.length + 1;
       });
-      if (!match) return;
-      const pairId = `transfer-${++pairNumber}`;
-      leg.pairId = pairId;
-      match.pairId = pairId;
-      paired.add(leg.index);
-      paired.add(match.index);
-    });
-    return legs;
+      transfers.push(pair);
+    }
+    if (cache) cache.transfers = {records, result: transfers};
+    return transfers;
   };
 
-  window.portfolioFlowTools = {analyze, positionTransfers};
-
-  const previousReconstruct = reconstruct;
-  reconstruct = records => {
-    const legs = positionTransfers(records);
-    if (!legs.length) return previousReconstruct(records);
-
-    const statedUnitCost = leg => {
-      const fields = leg.record.fields || {};
-      const quantity = Math.abs(leg.quantity);
-      const total = n(fields.costBasisMoney || fields.costBasis || fields.positionAmount);
-      if (Number.isFinite(total) && quantity) return Math.abs(total / quantity);
-      const perUnit = n(fields.costBasisPrice || fields.transferPrice);
-      return Number.isFinite(perUnit) ? Math.abs(perUnit) : NaN;
-    };
-
-    const lots = new Map();
-    const lotKey = item => `${item.broker}\u0000${item.account}\u0000${item.symbol}\u0000${item.currency}`;
-    const addLot = (key, quantity, unitCost) => {
-      if (!lots.has(key)) lots.set(key, []);
-      lots.get(key).push({quantity, unitCost});
-    };
-    const consumeLots = (key, quantity) => {
-      const queue = lots.get(key) || [];
-      let remaining = quantity;
-      let cost = 0;
-      let known = true;
-      while (remaining > 1e-9 && queue.length) {
-        const used = Math.min(remaining, queue[0].quantity);
-        if (Number.isFinite(queue[0].unitCost)) cost += used * queue[0].unitCost;
-        else known = false;
-        queue[0].quantity -= used;
-        remaining -= used;
-        if (queue[0].quantity < 1e-9) queue.shift();
+  const analyze = (records, options = {}) => {
+    const requested = options.account || accountScopes.get(records)?.account;
+    const scope = requested === 'all' ? undefined : requested;
+    records = fullLedger(records);
+    const external = [];
+    const unresolved = [];
+    let internalTransferLegs = 0;
+    for (const pair of reportedTransfers(records)) {
+      const inLedger = pair.filter(leg => leg.inLedger);
+      if (!scope && inLedger.length === 2 && inLedger[0].date === inLedger[1].date) {
+        internalTransferLegs += 2;
+        continue;
       }
-      if (remaining > 1e-9) known = false;
-      return known && quantity ? cost / quantity : NaN;
-    };
-
-    const tradeEvents = records.flatMap(record => {
-      const type = String(record.type || '').toLowerCase();
-      if (!['buy', 'sell'].includes(type) || !record.symbol) return [];
-      return [{
-        kind: 'trade',
-        date: String(record.date),
-        broker: String(record.broker || 'Unknown'),
-        account: record.fields?.statementSlot || record.fields?.accountLabel || 'Default',
-        symbol: String(record.symbol),
-        currency: String(record.currency || ''),
-        quantity: (type === 'buy' ? 1 : -1) * Math.abs(n(record.quantity)),
-        unitCost: n(record.fields?.tradePrice)
-      }];
-    });
-    const events = [...tradeEvents, ...legs.map(leg => ({...leg, kind: 'transfer'}))].sort((a, b) => String(a.date).localeCompare(String(b.date)) || ((a.quantity < 0 ? 0 : 1) - (b.quantity < 0 ? 0 : 1)));
-    const pairCosts = new Map();
-    const legCosts = new Map();
-    events.forEach(event => {
-      const quantity = Math.abs(event.quantity);
-      if (!Number.isFinite(quantity) || quantity === 0) return;
-      const key = lotKey(event);
-      if (event.quantity < 0) {
-        const unitCost = consumeLots(key, quantity);
-        if (event.kind === 'transfer') {
-          event.unitCost = Number.isFinite(statedUnitCost(event)) ? statedUnitCost(event) : unitCost;
-          if (Number.isFinite(event.unitCost)) legCosts.set(event.index, event.unitCost);
-          if (event.pairId && Number.isFinite(event.unitCost)) pairCosts.set(event.pairId, event.unitCost);
-        }
-      } else {
-        let unitCost = event.unitCost;
-        if (event.kind === 'transfer') unitCost = statedUnitCost(event) || pairCosts.get(event.pairId);
-        addLot(key, quantity, unitCost);
-        if (event.kind === 'transfer') {
-          event.unitCost = unitCost;
-          if (Number.isFinite(unitCost)) legCosts.set(event.index, unitCost);
-        }
+      // When the accounts post on different dates, reflect capital in transit
+      // between those dates. Both entries cancel over the complete move.
+      const transitValue = !scope && inLedger.length === 2 ? inLedger.find(leg => leg.side === 'OUT').value : undefined;
+      for (const leg of pair) {
+        if (scope ? !sameAccount(leg.record.broker + '|' + leg.account, scope) : !leg.inLedger) continue;
+        const value = transitValue ?? leg.value;
+        if (Number.isFinite(value)) external.push({date: leg.date, amount: leg.side === 'OUT' ? -value : value});
+        else unresolved.push(leg.date);
       }
-    });
-
-    const syntheticTransfers = legs.map(leg => {
-      const unitCost = legCosts.get(leg.index);
-      return {
-        ...leg.record,
-        type: leg.quantity > 0 ? 'Buy' : 'Sell',
-        quantity: Math.abs(leg.quantity),
-        fee: 0,
-        fields: {
-          ...(leg.record.fields || {}),
-          tradePrice: Number.isFinite(unitCost) ? unitCost : '',
-          buySell: leg.quantity > 0 ? 'Buy' : 'Sell',
-          quantity: Math.abs(leg.quantity),
-          positionTransfer: true
-        }
-      };
-    });
-    const result = previousReconstruct([...records, ...syntheticTransfers]);
-    result.warnings.push(`${legs.length} position transfer ${legs.length === 1 ? 'leg was' : 'legs were'} applied chronologically with trades and snapshots.`);
-    return result;
+    }
+    return {twrFlows: external, externalFlows: external, internalTransferLegs, unresolvedTransfers: unresolved.length, unresolvedDates: unresolved};
   };
 
-  const scopedRecords = () => {
-    const active = document.querySelector('#analytics [data-dashboard-account][aria-pressed="true"], #analytics [data-performance-account][aria-pressed="true"]');
-    const selected = active?.dataset.dashboardAccount || active?.dataset.performanceAccount || 'all';
-    if (selected === 'all') return imported;
-    return imported.filter(record => `${record.broker}|${record.fields?.accountLabel || record.fields?.statementSlot || 'Default'}` === selected);
+  const positionTransfers = records => reportedTransfers(fullLedger(records)).flatMap(pair => pair.flatMap(leg => {
+    if (leg.cash || !leg.inLedger || !(leg.quantity > 0) || !holdingSymbol(leg.record)) return [];
+    return [{...leg, quantity: (leg.side === 'OUT' ? -1 : 1) * leg.quantity}];
+  }));
+
+  const performanceForNav = (dates, portfolio, analysis) => {
+    const flows = analysis.externalFlows
+      .concat(analysis.unresolvedDates.map(date => ({date, amount: NaN})))
+      .sort((a, b) => a.date.localeCompare(b.date));
+    let flowIndex = 0;
+    let netFlow = 0;
+    const performance = dates.length ? [100] : [];
+    while (flowIndex < flows.length && flows[flowIndex].date <= dates[0]) flowIndex++;
+    const returns = dates.slice(1).map((date, index) => {
+      const previous = portfolio[index];
+      const current = portfolio[index + 1];
+      let flow = 0;
+      let funded = 0;
+      while (flowIndex < flows.length && flows[flowIndex].date <= date) {
+        const amount = flows[flowIndex++].amount;
+        flow += amount;
+        if (amount > 0) funded += amount;
+      }
+      netFlow += flow;
+      const difference = current - previous - flow;
+      const profit = Math.abs(difference) < 1e-8 ? 0 : difference;
+      let result = NaN;
+      if (previous > 0 && profit >= -previous) result = profit / previous;
+      else if (previous === 0 && funded > 0 && profit >= -funded) result = profit / funded;
+      else if (previous === 0 && Math.abs(profit) < .005) result = 0;
+      performance.push(performance[performance.length - 1] * (1 + result));
+      return result;
+    });
+    const difference = portfolio[portfolio.length - 1] - portfolio[0] - netFlow;
+    const pnl = Math.abs(difference) < 1e-8 ? 0 : difference;
+    return {returns, performance, netFlow, pnl};
   };
+
+  window.portfolioFlowTools = {analyze, positionTransfers, performanceForNav, rateLookup};
 
   const previousModel = analyticsModel;
   analyticsModel = range => {
@@ -287,23 +299,8 @@
     const portfolio = model.portfolio || [];
     if (dates.length < 2) return model;
 
-    const flowAnalysis = analyze(scopedRecords());
-    const flows = flowAnalysis.twrFlows.slice().sort((left, right) => left.date.localeCompare(right.date));
-    let flowIndex = 0;
-    while (flowIndex < flows.length && flows[flowIndex].date <= dates[0]) flowIndex += 1;
-    const pr = dates.slice(1).map((date, index) => {
-      const previous = portfolio[index];
-      const current = portfolio[index + 1];
-      let intervalFlow = 0;
-      while (flowIndex < flows.length && flows[flowIndex].date <= date) {
-        intervalFlow += flows[flowIndex].amount;
-        flowIndex += 1;
-      }
-      const result = (current - intervalFlow) / previous - 1;
-      return Number.isFinite(result) && result > -1 ? result : NaN;
-    });
-    const performance = [100];
-    pr.forEach(value => performance.push(Number.isFinite(value) ? performance.at(-1) * (1 + value) : NaN));
+    const flowAnalysis = analyze(imported, {account: model.accountScope});
+    const {returns: pr, performance, netFlow, pnl} = performanceForNav(dates, portfolio, flowAnalysis);
     const byDate = new Map(dates.map((date, index) => [date, performance[index]]));
     const common = model.common || [];
     const pv = common.map(date => byDate.get(date));
@@ -321,12 +318,12 @@
       const finite = returns.filter(Number.isFinite);
       const drawdowns = ddSeries(adjusted).filter(Number.isFinite);
       const years = adjusted.length > 1 ? (Date.parse(dates.at(-1)) - Date.parse(dates[0])) / 31557600000 : 0;
-      const first = adjusted.find(Number.isFinite);
-      const last = [...adjusted].reverse().find(Number.isFinite);
+      const first = adjusted[0];
+      const last = adjusted.at(-1);
       const cagr = years > 0 && first > 0 && last > 0 ? (last / first) ** (1 / years) - 1 : NaN;
       const total = first > 0 && last > 0 ? last / first - 1 : NaN;
       return [pct(cagr), pct(finite.length > 1 ? sd(finite) * Math.sqrt(252) : NaN), num(finite.length > 1 ? (avg(finite) - rf) / sd(finite) * Math.sqrt(252) : NaN), pct(drawdowns.length ? Math.min(...drawdowns) : NaN), pct(total)];
     };
-    return {...model, pr, rd: dates.slice(1), performance, pv, ddSeries, metric, flowAdjusted: true, flowAnalysis};
+    return {...model, pr, rd: dates.slice(1), performance, pv, ddSeries, metric, flowAdjusted: true, flowAnalysis, netFlow, pnl};
   };
 })();

@@ -23,7 +23,8 @@
   updateSign();
 
   const parseMoney = value => {
-    const parsed = Number(String(value || '').replace(/[^0-9,.-]/g, '').replace(/,/g, ''));
+    const cleaned = String(value || '').replace(/[^0-9,.-]/g, '').replace(/,/g, '');
+    const parsed = cleaned ? Number(cleaned) : NaN;
     return Number.isFinite(parsed) ? parsed : NaN;
   };
 

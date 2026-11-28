@@ -20,143 +20,39 @@
   let selectedView = 'detailed';
   let returnMode = 'absolute';
   let positionScope = 'all';
-  let selectedAccount = 'all';
   let detailSortKey = 'return';
   let detailSortDirection = 'desc';
 
-  const recordAccountKey = record => `${record.broker || 'Unknown'}|${record.fields?.accountLabel || record.fields?.statementSlot || 'Default'}`;
-  const accountName = key => {
-    const [broker, value] = key.split('|');
-    const match = imported.find(record => recordAccountKey(record) === key);
-    const label = match?.fields?.accountLabel || (value === 'Default' ? 'Default' : `Account ${value}`);
-    return {broker, label};
-  };
-
-  const parseMoney = value => {
-    const parsed = Number(String(value || '').replace(/[^0-9,.-]/g, '').replace(/,/g, ''));
-    return Number.isFinite(parsed) ? parsed : NaN;
-  };
 
   const formatPercent = value => Number.isFinite(value) ? `${value >= 0 ? '+' : ''}${(value * 100).toFixed(2)}%` : '—';
   const formatPnl = value => Number.isFinite(value) ? `${value >= 0 ? '+' : ''}${euro(value)}` : '—';
 
-  const openAssetRows = () => {
-    const body = document.getElementById('rows');
-    if (!body) return [];
-    const summaries = [...body.querySelectorAll('tr.holding-summary')];
-    if (summaries.length) {
-      if (selectedAccount !== 'all') {
-        const selected = accountName(selectedAccount);
-        const accountText = `${selected.broker} · ${selected.label}`;
-        const summaryById = new Map(summaries.map(row => [row.dataset.holding, row]));
-        return [...body.querySelectorAll('tr.holding-detail')].filter(row => {
-          const label = row.cells[0]?.textContent.replace('↳', '').trim();
-          return label === accountText;
-        }).map(row => {
-          const summary = summaryById.get(row.dataset.parent);
-          const cost = parseMoney(row.cells[4]?.textContent);
-          const value = parseMoney(row.cells[5]?.textContent);
-          const pnl = Number.isFinite(cost) && Number.isFinite(value) ? value - cost : NaN;
-          return {
-            asset: summary?.querySelector('strong')?.textContent.trim() || 'Unknown',
-            status: 'open',
-            accounts: 1,
-            cost,
-            value,
-            pnl,
-            percent: cost ? pnl / Math.abs(cost) : NaN
-          };
-        }).filter(row => Number.isFinite(row.pnl)).sort((a, b) => b.pnl - a.pnl);
-      }
-      return summaries.map(row => {
-        const cells = [...row.cells];
-        const cost = parseMoney(cells[4]?.textContent);
-        const value = parseMoney(cells[5]?.textContent);
-        const pnl = Number.isFinite(cost) && Number.isFinite(value) ? value - cost : NaN;
-        return {
-          asset: cells[0]?.querySelector('strong')?.textContent.trim() || cells[0]?.textContent.trim() || 'Unknown',
-          status: 'open',
-          accounts: Number.parseInt(cells[1]?.textContent, 10) || 1,
-          cost,
-          value,
-          pnl,
-          percent: cost ? pnl / Math.abs(cost) : NaN
-        };
-      }).filter(row => Number.isFinite(row.pnl)).sort((a, b) => b.pnl - a.pnl);
-    }
-
+  const openAssetRows = positions => {
+    const ledger = fullLedger(imported);
+    const rates = valuationRates(ledger);
     const grouped = new Map();
-    [...body.rows].forEach(row => {
-      const cells = [...row.cells];
-      if (cells.length < 6 || cells[0]?.textContent.trim() === 'No open positions found.') return;
-      const asset = cells[0]?.textContent.trim();
-      const cost = parseMoney(cells[4]?.textContent);
-      const value = parseMoney(cells[5]?.textContent);
-      if (!asset || !Number.isFinite(cost) || !Number.isFinite(value)) return;
-      if (!grouped.has(asset)) grouped.set(asset, {asset, accounts: new Set(), cost: 0, value: 0});
-      const item = grouped.get(asset);
-      item.accounts.add(cells[1]?.textContent.trim() || 'Account');
-      item.cost += cost;
-      item.value += value;
-    });
-    return [...grouped.values()].map(item => {
-      const pnl = item.value - item.cost;
-      return {...item, status: 'open', accounts: item.accounts.size, pnl, percent: item.cost ? pnl / Math.abs(item.cost) : NaN};
-    }).sort((a, b) => b.pnl - a.pnl);
-  };
-
-  const normalizedDate = value => {
-    const match = String(value || '').match(/^(\d{4})-?(\d{2})-?(\d{2})/);
-    return match ? `${match[1]}-${match[2]}-${match[3]}` : '';
-  };
-
-  const valueAtOrBefore = (entries, date) => {
-    let low = 0;
-    let high = entries.length - 1;
-    let match = -1;
-    while (low <= high) {
-      const middle = (low + high) >> 1;
-      if (entries[middle][0] <= date) { match = middle; low = middle + 1; }
-      else high = middle - 1;
+    for (const position of positions) {
+      const {base, baseCost, basePnl} = valuePosition(position, rates);
+      const key = position.symbol.toUpperCase();
+      const item = grouped.get(key) || {asset: position.symbol, accounts: new Set(), value: 0, cost: 0, pnl: 0};
+      item.accounts.add(position.broker + '|' + position.account);
+      item.value += base;
+      item.cost += baseCost;
+      item.pnl += basePnl;
+      grouped.set(key, item);
     }
-    return match >= 0 ? entries[match][1] : NaN;
+    return [...grouped.values()].map(item => ({...item, status: 'open', accounts: item.accounts.size,
+      percent: item.cost ? item.pnl / Math.abs(item.cost) : NaN}));
   };
 
-  const createFxResolver = records => {
-    const history = new Map();
-    records.forEach(record => {
-      const currency = String(record.currency || record.fields?.fromCurrency || '').toUpperCase();
-      let rate = n(record.fields?.fxRateToBase);
-      if (record.type === 'ConversionRate' && record.fields?.toCurrency === 'EUR') rate = n(record.fields?.rate);
-      const date = normalizedDate(record.date);
-      if (!currency || !date || !(rate > 0)) return;
-      if (!history.has(currency)) history.set(currency, []);
-      history.get(currency).push([date, rate]);
-    });
-    history.forEach(entries => entries.sort((left, right) => left[0].localeCompare(right[0])));
-    const uploaded = new Map();
-    return record => {
-      const currency = String(record.currency || '').toUpperCase();
-      if (currency === 'EUR') return 1;
-      const direct = n(record.fields?.fxRateToBase);
-      if (direct > 0) return direct;
-      const date = normalizedDate(record.date);
-      if (!uploaded.has(currency)) {
-        uploaded.set(currency, Object.entries(prices[`FX:${currency}`] || {}).sort((left, right) => left[0].localeCompare(right[0])));
-      }
-      const uploadedRate = n(valueAtOrBefore(uploaded.get(currency), date));
-      if (uploadedRate > 0) return uploadedRate;
-      return n(valueAtOrBefore(history.get(currency) || [], date));
-    };
-  };
-
-  const closedAssetRows = openRows => {
+  const closedAssetRows = (openRows, saleBasis) => {
     const openAssets = new Set(openRows.map(row => row.asset.toUpperCase()));
     const grouped = new Map();
-    const records = imported.filter(record => selectedAccount === 'all' || recordAccountKey(record) === selectedAccount);
-    const resolveFx = createFxResolver(records);
+    const records = portfolioRecords();
+    const rateAt = window.portfolioFlowTools.rateLookup(fullLedger(records));
     records.forEach(record => {
-      const type = `${record.type || ''} ${record.fields?.buySell || ''} ${record.fields?.type || ''}`.toLowerCase();
+      const fields = record.fields || {};
+      const type = `${record.type || ''} ${fields.buySell || ''} ${fields.type || ''}`.toLowerCase();
       const buy = /(^|\b)buy(\b|$)/.test(type);
       const sell = /(^|\b)sell(\b|$)|liquidat|redemption|matur|expired|delisted|merger.*cash/.test(type);
       const asset = String(record.symbol || '').trim();
@@ -164,37 +60,48 @@
       const assetKey = asset.toUpperCase();
       const parsedQuantity = n(record.quantity || record.fields?.quantity);
       const quantity = Number.isFinite(parsedQuantity) ? Math.abs(parsedQuantity) : 0;
-      if (!grouped.has(assetKey)) grouped.set(assetKey, {asset, accounts: new Set(), units: 0, turnover: 0, cost: 0, pnl: 0, buys: 0, sells: 0, valuedTrades: 0, reportedSells: 0, reportedSellCost: 0, reportedRealized: 0});
+      if (!grouped.has(assetKey)) grouped.set(assetKey, {asset, accounts: new Set(), units: 0, cost: 0, pnl: 0,
+        buys: 0, closes: 0, valuedTrades: 0, valuedCloses: 0, closedCost: 0, closedPnl: 0});
       const item = grouped.get(assetKey);
       item.accounts.add(`${record.broker || 'Unknown'} · ${record.fields?.accountLabel || record.fields?.statementSlot || 'Default'}`);
       item.units += (buy ? 1 : -1) * quantity;
-      item.turnover += quantity;
       if (buy) item.buys += 1;
-      if (sell) item.sells += 1;
-      const rate = resolveFx(record);
-      let cash = n(record.amount || record.fields?.netCash || record.fields?.proceeds);
+      const closes = sell || /^C(?:$|[;,])/i.test(fields.openCloseIndicator || '');
+      if (closes) item.closes += 1;
+      const direct = n(fields.fxRateToBase);
+      const baseRate = rateAt(fields.baseCurrency || 'EUR', day(record.date));
+      const rate = record.currency === 'EUR' ? 1 : direct > 0 && baseRate > 0 ? direct * baseRate : rateAt(record.currency, day(record.date));
+      if (!(rate > 0)) return;
+      let cash = n(fields.netCash || record.amount || fields.proceeds);
       if (!Number.isFinite(cash)) {
-        const price = n(record.fields?.tradePrice);
-        if (Number.isFinite(quantity) && price > 0) cash = quantity * price;
+        const price = n(fields.tradePrice);
+        const multiplier = n(fields.multiplier) > 0 ? n(fields.multiplier) : 1;
+        const fee = !fields.ibCommissionCurrency || fields.ibCommissionCurrency === record.currency ? Math.abs(n(record.fee)) || 0 : 0;
+        if (quantity > 0 && price >= 0) cash = quantity * price * multiplier + (buy ? fee : -fee);
       }
-      if (!Number.isFinite(cash) || !(rate > 0)) return;
-      cash = (buy ? -1 : 1) * Math.abs(cash) * rate;
-      item.valuedTrades += 1;
-      item.pnl += cash;
-      if (buy) item.cost += Math.abs(cash);
-      if (sell) {
-        const reportedCost = Math.abs(n(record.fields?.costBasis || record.fields?.costBasisMoney));
-        if (reportedCost > 0) {
-          item.reportedSells += 1;
-          item.reportedSellCost += reportedCost * rate;
-          item.reportedRealized += cash - reportedCost * rate;
-        }
+      if (Number.isFinite(cash)) {
+        cash = Math.abs(cash);
+        item.valuedTrades += 1;
+        item.pnl += (buy ? -1 : 1) * cash * rate;
+        if (buy) item.cost += cash * rate;
+      }
+      if (closes) {
+        const brokerPnl = n(fields.fifoPnlRealized);
+        const basis = n(fields.costBasis || fields.costBasisMoney);
+        let cost = Number.isFinite(basis) ? Math.abs(basis) : saleBasis.get(record);
+        if (!Number.isFinite(cost) && Number.isFinite(brokerPnl)) cost = cash + (buy ? brokerPnl : -brokerPnl);
+        const pnl = Number.isFinite(brokerPnl) ? brokerPnl : (cash - cost) * (buy ? -1 : 1);
+        if (!Number.isFinite(pnl)) return;
+        item.valuedCloses += 1;
+        item.closedCost += cost >= 0 ? cost * rate : NaN;
+        item.closedPnl += pnl * rate;
       }
     });
-    return [...grouped.values()].filter(item => !openAssets.has(item.asset.toUpperCase()) && item.sells > 0).map(item => {
-      const useReportedCost = item.reportedSells === item.sells;
-      const cost = useReportedCost ? item.reportedSellCost : item.cost;
-      const pnl = useReportedCost ? item.reportedRealized : item.buys > 0 && item.valuedTrades ? item.pnl : NaN;
+    return [...grouped.values()].filter(item => !openAssets.has(item.asset.toUpperCase()) && item.closes > 0).map(item => {
+      const allClosesValued = item.valuedCloses === item.closes;
+      const completeRoundTrip = item.buys > 0 && Math.abs(item.units) < 1e-8 && item.valuedTrades === item.buys + item.closes;
+      const cost = allClosesValued ? item.closedCost : completeRoundTrip ? item.cost : NaN;
+      const pnl = allClosesValued ? item.closedPnl : completeRoundTrip ? item.pnl : NaN;
       return {
         asset: item.asset,
         status: 'closed',
@@ -208,8 +115,9 @@
   };
 
   const assetRows = () => {
-    const open = openAssetRows();
-    const closed = closedAssetRows(open);
+    const {positions, saleBasis} = reconstruct(portfolioRecords());
+    const open = openAssetRows(positions);
+    const closed = closedAssetRows(open, saleBasis);
     return [...open, ...closed];
   };
 
@@ -308,10 +216,10 @@
         const bValue = returnMode === 'absolute' ? b.pnl : b.percent;
         return (Number.isFinite(bValue) ? bValue : -Infinity) - (Number.isFinite(aValue) ? aValue : -Infinity);
       });
-    const totalPnl = rows.reduce((total, row) => total + (Number.isFinite(row.pnl) ? row.pnl : 0), 0);
-    const totalCost = rows.reduce((total, row) => total + (Number.isFinite(row.cost) ? row.cost : 0), 0);
-    const aggregatePercent = totalCost ? totalPnl / totalCost : NaN;
     const valuedRows = rows.filter(row => Number.isFinite(row.pnl));
+    const totalPnl = valuedRows.length === rows.length ? sum(rows.map(row => row.pnl)) : NaN;
+    const totalCost = sum(rows.map(row => row.cost));
+    const aggregatePercent = totalCost ? totalPnl / totalCost : NaN;
     const gains = valuedRows.filter(row => row.pnl >= 0).length;
     section.replaceChildren();
     const hero = document.createElement('div');
@@ -321,18 +229,10 @@
     const controls = document.createElement('div');
     controls.className = 'asset-view-controls';
     controls.innerHTML = '<div class="asset-control-group"><span>Report view</span><div class="asset-view-buttons" role="group" aria-label="Asset performance report view"><button type="button" data-asset-view-button="heatmap">Heatmap</button><button type="button" data-asset-view-button="detailed">Detailed report</button></div></div><div class="asset-control-group"><span>Returns</span><div class="asset-view-buttons" role="group" aria-label="Return display"><button type="button" data-asset-return-button="absolute">Absolute</button><button type="button" data-asset-return-button="percentage">Percentage</button></div></div><div class="asset-control-group"><span>Positions</span><div class="asset-view-buttons" role="group" aria-label="Position status"><button type="button" data-asset-position-button="all">All</button><button type="button" data-asset-position-button="open">Open</button><button type="button" data-asset-position-button="closed">Closed</button></div></div>';
-    const accountFilter = document.createElement('div');
-    accountFilter.className = 'asset-account-filter';
-    const accountKeys = [...new Set(imported.filter(record => record.fields?.accountLabel || record.fields?.statementSlot).map(recordAccountKey))].sort();
-    accountFilter.innerHTML = `<div><span class="eyebrow">Portfolio scope</span><strong>Account</strong></div><div class="asset-account-buttons"><button type="button" data-asset-account="all" aria-pressed="${selectedAccount === 'all'}">All accounts</button>${accountKeys.map(key => `<button type="button" data-asset-account="${esc(key)}" aria-pressed="${selectedAccount === key}">${esc(accountName(key).label)}</button>`).join('')}</div>`;
     const reconciliation = document.createElement('p');
     reconciliation.className = 'asset-return-note';
     reconciliation.textContent = 'Asset P&L is security-attributed. Folio total return is NAV-based and also includes dividends, interest, cash and FX changes, taxes, and costs that are not assigned to an asset; the totals can therefore differ.';
-    section.append(hero, accountFilter, controls, reconciliation, heatmap(rows), detailedReport(rows));
-    accountFilter.querySelectorAll('[data-asset-account]').forEach(button => button.addEventListener('click', () => {
-      selectedAccount = button.dataset.assetAccount;
-      renderAssetPerformance();
-    }));
+    section.append(hero, controls, reconciliation, heatmap(rows), detailedReport(rows));
     controls.querySelectorAll('button').forEach(button => button.addEventListener('click', () => {
       if (button.dataset.assetViewButton) {
         selectedView = button.dataset.assetViewButton;
@@ -359,7 +259,7 @@
       const element = document.getElementById(id);
       if (element) element.hidden = true;
     });
-    renderAssetPerformance();
+    withPortfolioRender(renderAssetPerformance);
     section.hidden = false;
     window.scrollTo({top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
   };
@@ -373,6 +273,9 @@
   });
 
   const previousRefresh = refresh;
+  document.addEventListener('portfolioaccountchange', () => {
+    if (!section.hidden) renderAssetPerformance();
+  });
   refresh = () => {
     previousRefresh();
     if (!section.hidden) renderAssetPerformance();

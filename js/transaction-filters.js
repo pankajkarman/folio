@@ -102,11 +102,16 @@
     renderTransactionBatch(true);
   });
 
+  const refreshTransactions = () => {
+    if (document.getElementById('transactions').hidden) return;
+    refreshOptions();
+    renderTransactionBatch(true);
+  };
+  document.addEventListener('portfolioaccountchange', refreshTransactions);
   const previousRefresh = refresh;
   refresh = () => {
     previousRefresh();
-    refreshOptions();
-    renderTransactionBatch(true);
+    refreshTransactions();
   };
 
   refreshOptions();

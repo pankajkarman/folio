@@ -32,27 +32,38 @@
       record.amount,
       record.currency,
       record.fee,
-      record.fields?.statementSlot,
+      ledgerAccount(record),
       record.fields?.tradeID,
       record.fields?.transactionID,
       record.fields?.conid,
-      record.fields?.reportDate
+      record.fields?.reportDate,
+      record.fields?.periodBoundary
     ].map(value => String(value ?? '')).join('\u001f');
     commitImport.onclick = () => {
-      const seen = new Set(imported.map(recordIdentity));
+      const seen = new Map(imported.map(record => [recordIdentity(record), record]));
       let added = 0;
       let duplicates = 0;
+      let updated = 0;
       pending.forEach(record => {
         const key = recordIdentity(record);
-        if (seen.has(key)) { duplicates += 1; return; }
+        const existing = seen.get(key);
+        if (existing) {
+          const fields = existing.fields || (existing.fields = {});
+          const missing = ['description', 'date', 'baseCurrency', 'fifoPnlRealized', 'fifoPnlUnrealized', 'openCloseIndicator', 'multiplier']
+            .filter(field => !fields[field] && record.fields?.[field]);
+          missing.forEach(field => { fields[field] = record.fields[field]; });
+          if (missing.length) updated += 1;
+          else duplicates += 1;
+          return;
+        }
         imported.push(record);
-        seen.add(key);
+        seen.set(key, record);
         added += 1;
       });
       const status = document.getElementById('importStatus');
       try {
         localStorage.setItem('folio-statements-v1', JSON.stringify(imported));
-        if (status) status.textContent = `${added} records loaded; ${duplicates} duplicates skipped.`;
+        if (status) status.textContent = `${added} records loaded; ${duplicates} duplicates skipped.${updated ? ` Updated details for ${updated} saved records.` : ''}`;
       } catch {
         if (status) status.textContent = `${added} records loaded in memory; browser storage is full or unavailable.`;
       }

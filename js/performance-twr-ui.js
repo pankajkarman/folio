@@ -56,14 +56,4 @@
     syncOverviewPerformance();
   };
 
-  renderAnalyticsExperience(analyticsRange);
-  syncOverviewPerformance();
-
-  const previousRefresh = refresh;
-  refresh = () => {
-    previousRefresh();
-    // Some import refresh paths rebuild the legacy analytics markup. Finish with
-    // the current report renderer; the methodology layer applies TWR or MWR.
-    renderAnalyticsExperience(analyticsRange);
-  };
 })();

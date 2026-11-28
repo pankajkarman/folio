@@ -38,32 +38,49 @@
     }
   };
 
-  const formatDates = () => {
-    document.querySelectorAll('main table').forEach(formatTable);
-
-    document.querySelectorAll('main svg text').forEach(label => {
-      const formatted = readableDate(label.textContent);
-      if (formatted && formatted !== label.textContent.trim()) label.textContent = formatted;
-    });
-
-    document.querySelectorAll('main .badge').forEach(badge => {
-      const current = badge.textContent;
+  const targetSelector = 'table, svg, .badge';
+  const formatTarget = target => {
+    if (target.matches('table')) {
+      formatTable(target);
+    } else if (target.matches('svg')) {
+      target.querySelectorAll('text').forEach(label => {
+        const formatted = readableDate(label.textContent);
+        if (formatted && formatted !== label.textContent.trim()) label.textContent = formatted;
+      });
+    } else {
+      const current = target.textContent;
       const formatted = current.replace(embeddedDatePattern, match => readableDate(match));
-      if (formatted !== current) badge.textContent = formatted;
-    });
-  };
-
-  let pending = false;
-  const scheduleFormatting = () => {
-    if (pending) return;
-    pending = true;
-    queueMicrotask(() => {
-      pending = false;
-      formatDates();
-    });
+      if (formatted !== current) target.textContent = formatted;
+    }
   };
 
   const main = document.querySelector('main');
-  if (main) new MutationObserver(scheduleFormatting).observe(main, {childList: true, subtree: true});
-  formatDates();
+  if (!main) return;
+  const pending = new Set();
+  const options = {childList: true, subtree: true};
+  let frame = 0;
+  const observer = new MutationObserver(records => {
+    for (const {target, addedNodes} of records) {
+      const existing = target.closest?.(targetSelector);
+      if (existing) pending.add(existing);
+      for (const node of addedNodes) {
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        if (node.matches(targetSelector)) pending.add(node);
+        else node.querySelectorAll(targetSelector).forEach(item => pending.add(item));
+      }
+    }
+    if (!pending.size || frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      observer.disconnect();
+      try {
+        for (const target of pending) if (target.isConnected) formatTarget(target);
+      } finally {
+        pending.clear();
+        observer.observe(main, options);
+      }
+    });
+  });
+  main.querySelectorAll(targetSelector).forEach(formatTarget);
+  observer.observe(main, options);
 })();

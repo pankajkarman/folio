@@ -1,26 +1,14 @@
 (() => {
-  let selectedAccount = 'all';
-
-  const accountKey = record => `${record.broker || 'Unknown'}|${String(record.fields?.accountLabel || record.fields?.statementSlot || 'Default')}`;
-  const scopedRecords = () => selectedAccount === 'all'
-    ? imported
-    : imported.filter(record => accountKey(record) === selectedAccount);
-
   const navSeries = records => {
-    const nav = {};
-    reconstruct(records).nav.forEach(record => {
-      if (record.currency !== 'EUR' || !(n(record.fields.total) > 0)) return;
-      const date = day(record.date);
-      nav[date] = (nav[date] || 0) + n(record.fields.total);
-    });
-    return selectedAccount === 'all' && prices.NAV ? prices.NAV : nav;
+    const nav = accountNavSeries(reconstruct(records), records);
+    return portfolioAccount === 'all' && prices.NAV ? prices.NAV : nav;
   };
 
   const renderContributionCurve = () => {
     const target = document.querySelector('#performance .muted');
     if (!target || typeof window.portfolioFlowTools?.analyze !== 'function') return;
 
-    const records = scopedRecords();
+    const records = portfolioRecords();
     const nav = navSeries(records);
     const dates = Object.keys(nav).sort();
     if (!dates.length) return;
@@ -50,11 +38,6 @@
       euro
     );
   };
-
-  document.addEventListener('click', event => {
-    const button = event.target.closest('[data-dashboard-account]');
-    if (button) selectedAccount = button.dataset.dashboardAccount || 'all';
-  }, true);
 
   const previousRefresh = refresh;
   refresh = () => {
