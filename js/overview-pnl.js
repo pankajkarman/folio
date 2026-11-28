@@ -7,10 +7,10 @@
   if (!summary || !percent || !gain) return;
 
   if (totalCard) {
-    totalCard.dataset.tip = 'Latest reported NAV when available; otherwise valued securities plus reported cash. P&L is market value minus cost basis.';
+    totalCard.dataset.tip = 'Latest NAV when available, or valued securities plus available cash balances. P&L is market value minus cost basis.';
   }
   if (cashCard) {
-    cashCard.dataset.tip = 'Latest reported closing cash across imported accounts, converted to euros.';
+    cashCard.dataset.tip = 'Cash balances across imported accounts, converted to euros. Revolut balances are estimated from imported transactions.';
   }
 
   const updateSign = () => {

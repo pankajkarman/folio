@@ -454,6 +454,7 @@
   const previousModel = analyticsModel;
   analyticsModel = range => {
     const model = previousModel(range);
+    const estimatedNav = estimatedRevolutNav.has(model.nav);
     const dates = model.dates || [];
     const portfolio = model.portfolio || [];
     const flowAnalysis = analyze(imported, {account: model.accountScope});
@@ -485,6 +486,6 @@
     };
     const growth = values => values === pv ? pv : model.growth(values);
     return {...model, pr, rd: dates.slice(1), performance, segmentStarts, commonSegmentStarts, fundedPeriods, intervalPnl,
-      pv, growth, ddSeries, metric, flowAdjusted: true, flowAnalysis, netFlow, pnl};
+      pv, growth, ddSeries, metric, flowAdjusted: true, flowAnalysis, netFlow, pnl, estimatedNav};
   };
 })();

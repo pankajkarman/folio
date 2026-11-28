@@ -89,22 +89,14 @@
       ? pct(values.at(-1) / values[0] - 1) : '—';
   };
 
-  const feeRate = (record, currency) => {
+  const feeRate = (record, currency, rateAt) => {
     currency = String(currency || '').toUpperCase();
     if (currency === 'EUR') return 1;
-    const direct = n(record.fields?.fxRateToBase);
-    if (direct > 0 && currency === String(record.currency || '').toUpperCase()) return direct;
     const date = day(record.date);
-    const series = prices[`FX:${currency}`] || {};
-    const priceDate = Object.keys(series).filter(item => item <= date).sort().at(-1);
-    const uploaded = n(series[priceDate]);
-    if (uploaded > 0) return uploaded;
-    const historical = fullLedger(imported)
-      .filter(item => String(item.currency || item.fields?.fromCurrency || '').toUpperCase() === currency && day(item.date) <= date)
-      .map(item => n(item.fields?.fxRateToBase || (item.type === 'ConversionRate' && item.fields?.toCurrency === 'EUR' ? item.fields?.rate : NaN)))
-      .filter(value => value > 0)
-      .at(-1);
-    return historical > 0 ? historical : NaN;
+    const direct = n(record.fields?.fxRateToBase);
+    const baseRate = rateAt(record.fields?.baseCurrency || 'EUR', date);
+    return direct > 0 && baseRate > 0 && currency === String(record.currency || '').toUpperCase()
+      ? direct * baseRate : rateAt(currency, date);
   };
 
   const feeValue = record => {
@@ -120,25 +112,42 @@
     return {amount, currency: record.fields?.ibCommissionCurrency || record.currency};
   };
 
-  const addAbsoluteValueCards = (top, analytics, flows) => {
+  const addAbsoluteValueCards = (top, analytics, flows, range, tradeReturn) => {
     if (!top) return;
     top.querySelector('.absolute-value-cards')?.remove();
     const dates = analytics.dates || [];
     const values = analytics.portfolio || [];
-    const startDate = dates[0];
-    const endDate = dates.at(-1);
+    const records = recordsForAccount(imported, analytics.accountScope || 'all');
+    const lastRecord = records.reduce((latest, record) => {
+      const date = day(record.date);
+      return date > latest ? date : latest;
+    }, '');
+    const endDate = dates.at(-1) || lastRecord;
+    const startDate = dates[0] || performanceCutoff(endDate, range);
     const startValue = values[0];
     const endValue = values.at(-1);
-    const netFlows = flows.reduce((total, flow) => total + flow.amount, 0);
-    const investment = Number.isFinite(startValue) ? startValue + netFlows : NaN;
-    const absoluteReturn = Number.isFinite(startValue) && Number.isFinite(endValue) ? endValue - startValue - netFlows : NaN;
-    const feeSummary = recordsForAccount(imported, analytics.accountScope || 'all').reduce((summary, record) => {
+    const hasOpening = Number.isFinite(startValue);
+    const inPeriod = date => date >= startDate && date <= endDate;
+    const capitalFlows = hasOpening ? flows : [
+      ...analytics.flowAnalysis.externalFlows,
+      ...analytics.flowAnalysis.unresolvedDates.map(date => ({date, amount: NaN}))
+    ].filter(flow => inPeriod(flow.date));
+    const netFlows = sum(capitalFlows.map(flow => flow.amount));
+    const investment = hasOpening ? startValue + netFlows : capitalFlows.length ? netFlows : NaN;
+    const navReturn = hasOpening && Number.isFinite(endValue) && dates.length > 1 ? endValue - startValue - netFlows : NaN;
+    const showTradePnl = !Number.isFinite(navReturn) && Number.isFinite(tradeReturn?.pnl);
+    const absoluteReturn = showTradePnl ? tradeReturn.pnl : navReturn;
+    const returnLabel = showTradePnl ? 'Revolut trade PnL' : analytics.estimatedNav ? 'Estimated NAV return' : 'NAV total returns';
+    const returnNote = showTradePnl ? 'Recorded trades, income and fees' : analytics.estimatedNav
+      ? 'Based on available prices and transaction cash' : 'Includes income, cash, FX, taxes and costs';
+    const rateAt = window.portfolioFlowTools.rateLookup(fullLedger(records));
+    const feeSummary = records.reduce((summary, record) => {
       const date = day(record.date);
-      if (!startDate || !endDate || date < startDate || date > endDate) return summary;
+      if (!inPeriod(date)) return summary;
       const fee = feeValue(record);
       if (!(fee.amount > 0)) return summary;
       summary.entries += 1;
-      const rate = feeRate(record, fee.currency);
+      const rate = feeRate(record, fee.currency, rateAt);
       if (rate > 0) summary.total += fee.amount * rate;
       else summary.unconverted += 1;
       return summary;
@@ -146,11 +155,24 @@
     const cards = document.createElement('div');
     cards.className = 'absolute-value-cards';
     cards.innerHTML = `
-      <article class="absolute-value-card"><span>Total investment</span><strong>${euro(investment)}</strong><small>Starting NAV + net external capital</small></article>
-      <article class="absolute-value-card"><span>NAV total returns</span><strong class="${absoluteReturn < 0 ? 'negative' : 'positive'}">${euro(absoluteReturn)}</strong><small>Includes income, cash, FX, taxes and costs</small></article>
+      <article class="absolute-value-card"><span>Total investment</span><strong>${euro(investment)}</strong><small>${hasOpening ? 'Starting NAV + net external capital' : 'Net external capital from transactions'}</small></article>
+      <article class="absolute-value-card"><span>${returnLabel}</span><strong class="${absoluteReturn < 0 ? 'negative' : 'positive'}">${euro(absoluteReturn)}</strong><small>${returnNote}</small></article>
       <article class="absolute-value-card"><span>Total fees</span><strong>${euro(feeSummary.total)}</strong><small>${feeSummary.entries} fee/tax ${feeSummary.entries === 1 ? 'entry' : 'entries'}${feeSummary.unconverted ? ` · ${feeSummary.unconverted} missing FX` : ''}</small></article>`;
     const selector = top.querySelector('.return-method-selector');
     (selector || top.querySelector('.section-head'))?.after(cards);
+  };
+
+  const recordedRevolutReturn = (analytics, range) => {
+    const records = recordsForAccount(imported, analytics.accountScope || 'all');
+    const revolut = records.filter(record => record.broker === 'Revolut');
+    const end = revolut.reduce((latest, record) => {
+      const date = day(record.date);
+      return date > latest ? date : latest;
+    }, '');
+    if (!end) return null;
+    const start = performanceCutoff(end, range);
+    const rateAt = window.portfolioFlowTools.rateLookup(fullLedger(records));
+    return {...revolutTradeReturn(revolut, prices, rateAt, start, end), end};
   };
 
 
@@ -169,7 +191,7 @@
     });
   };
 
-  renderAnalyticsExperience = range => {
+  renderAnalyticsExperience = (range = analyticsRange) => {
     previousRender(range);
     const analytics = analyticsModel(range);
     const flows = analytics.dates.length ? performanceFlows(analytics.dates[0], analytics.dates.at(-1), analytics.accountScope) : [];
@@ -186,6 +208,10 @@
     const prior = restart > 0 && start >= restart
       ? window.portfolioFlowTools.lastMeasuredSpan(performance, analytics.segmentStarts, analytics.fundedPeriods, restart - 1) : null;
     const measuredDates = narrowed ? `${reportDate(analytics.dates[start])} to ${reportDate(analytics.dates[end])}` : '';
+    const total = totalReturn(linkedPerformance, fundedPeriods);
+    const tradeReturn = total === '—' || !Number.isFinite(analytics.pnl) ? recordedRevolutReturn(analytics, range) : null;
+    const useTradeReturn = total === '—' && Number.isFinite(tradeReturn?.ratio);
+    const shownTotal = useTradeReturn ? pct(tradeReturn.ratio) : total;
     const monthlyReturns = returnMethod === 'twr' ? analytics.pr : mwr.monthlyReturns;
     const methodLabel = returnMethod.toUpperCase();
     addMethodSelector();
@@ -198,6 +224,10 @@
       else methodStatus.textContent = returnMethod === 'mwr'
         ? `${flowCount} recognized external cash ${flowCount === 1 ? 'flow' : 'flows'} · XIRR`
         : 'External flows neutralized between valuation dates';
+      if (analytics.estimatedNav) methodStatus.textContent += ' Estimated NAV carries forward the last available marks and assumes zero opening cash. Volatility and risk ratios require dated NAV history.';
+      if (Number.isFinite(tradeReturn?.pnl)) {
+        methodStatus.textContent += ` The Revolut trade figures through ${reportDate(tradeReturn.end)} use available prices. Trade return divides PnL by opening holdings value plus purchases.${tradeReturn.partial ? ' Positions with missing data are excluded.' : ''}`;
+      }
     }
 
     const sections = [...document.querySelectorAll('#analytics .report-section')];
@@ -205,6 +235,7 @@
     const top = find('Performance');
     const cards = top?.querySelector('.performance-cards:not(.relative-metrics)')?.querySelectorAll('.metric-card');
     const metrics = comparisonMetrics(linkedPerformance, analytics.dates.slice(start, end + 1), fundedPeriods);
+    if (analytics.estimatedNav) metrics.fill('—', 1, 4);
     if (mwr && measured) {
       const {dates, portfolio} = analytics;
       metrics[0] = pct(window.portfolioFlowTools.moneyWeighted(dates[start], portfolio[start], dates[end], portfolio[end], flows).annualized);
@@ -213,26 +244,31 @@
     // withdrawal can change the cumulative XIRR even with flat prices.
     const twrDrawdown = maxPortfolioDrawdown(analytics);
     metrics[4] = twrDrawdown;
-    const total = totalReturn(linkedPerformance, fundedPeriods);
-    [total, metrics[0], metrics[1], metrics[2], metrics[4]].forEach((value, index) => {
+    [shownTotal, metrics[0], metrics[1], metrics[2], metrics[4]].forEach((value, index) => {
       const card = cards?.[index];
       if (!card) return;
       const strong = card.querySelector('strong');
       const context = card.querySelector('small');
       if (strong) {
         strong.textContent = value;
-        if (index === 3 && value === '—') strong.title = 'Sharpe requires at least two funded return intervals and measurable volatility.';
+        if (index === 3 && value === '—') strong.title = analytics.estimatedNav ? 'Sharpe requires dated NAV history.' : 'Sharpe requires at least two funded return intervals and measurable volatility.';
         strong.classList.toggle('negative', String(value).startsWith('-'));
         strong.classList.toggle('positive', !String(value).startsWith('-') && !['—', 'NaN'].includes(String(value)) && (index === 0 || index === 1));
       }
       const method = index >= 2 ? 'TWR' : methodLabel;
-      if (context) context.textContent = index !== 4 && narrowed
-        ? `Portfolio · ${method} · ${measuredDates}`
-        : `Portfolio · ${method} · selected period`;
+      if (index === 0 && useTradeReturn) {
+        card.querySelector('span').textContent = 'Revolut trade return';
+        if (context) context.textContent = 'PnL on recorded investments';
+        return;
+      }
+      if (context) {
+        const scope = analytics.estimatedNav ? 'Estimated' : 'Portfolio';
+        context.textContent = `${scope} · ${method} · ${index !== 4 && narrowed ? measuredDates : 'selected period'}`;
+      }
     });
     const relativeMetrics = top?.querySelector('.relative-metrics');
-    if (relativeMetrics) relativeMetrics.hidden = returnMethod === 'mwr';
-    addAbsoluteValueCards(top, analytics, flows);
+    if (relativeMetrics) relativeMetrics.hidden = returnMethod === 'mwr' || analytics.estimatedNav;
+    addAbsoluteValueCards(top, analytics, flows, range, tradeReturn);
 
     const strategy = find('Strategy comparison')?.querySelector('.report-panel');
     if (strategy) strategy.innerHTML = table(['Strategy','Total return','Annualized return','Volatility (TWR)','Sharpe (TWR)','Sortino (TWR)','Maximum drawdown (TWR)','Wealth multiple'],[[`Portfolio · ${methodLabel}`,total,...metrics],['^GSPC',totalReturn(analytics.bv),...comparisonMetrics(analytics.bv,analytics.common)]]);
@@ -261,7 +297,7 @@
       const chartTitle = terminal.querySelector('.indicator-head strong');
       if (chartTitle) chartTitle.textContent = `${methodLabel} index + Bollinger Bands`;
       const sectionDescription = terminal.querySelector(':scope > .section-head p');
-      if (sectionDescription) sectionDescription.textContent = `${methodLabel} performance with Bollinger Bands and momentum indicators.`;
+      if (sectionDescription) sectionDescription.textContent = `${analytics.estimatedNav ? 'Estimated ' : ''}${methodLabel} performance with Bollinger Bands and momentum indicators.`;
       alignTechnicalCharts(terminal, analytics.dates);
     }
 

@@ -5,11 +5,12 @@ const path = require('path');
 const vm = require('vm');
 const context = vm.createContext({
   window: {}, prices: {}, analyticsModel() {},
+  norm: value => String(value).toLowerCase().replace(/[^a-z0-9]/g, ''),
   day: date => date.slice(0, 10),
   n: value => value == null || value === '' ? NaN : Number(value),
   sum: values => values.reduce((a, b) => a + b, 0)
 });
-for (const file of ['position-ledger.js', 'portfolio-flows.js']) {
+for (const file of ['position-ledger.js', 'revolut-statement.js', 'etoro-statement.js', 'portfolio-flows.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../js', file), 'utf8'), context);
 }
 const {analyze, positionTransfers, performanceForNav} = context.window.portfolioFlowTools;
@@ -247,4 +248,124 @@ for (const [id, values] of [[ids[0], [2991.72, 7.18]], [ids[1], [20, 3004.54]]])
   const scoped = context.recordsForAccount(stockLedger, 'IBKR|' + id);
   assert.equal(performanceForNav(dates, values, analyze(scoped)).pnl, 0);
 }
+
+const revolutSample = `Date,Ticker,Type,Quantity,Price per share,Total Amount,Currency,FX Rate
+2024-07-26T22:06:36.591822Z,,CASH TOP-UP,,,EUR 500,EUR,1.0000
+2024-07-29T06:02:00.084Z,EXI2,BUY - MARKET,6.24295888,EUR 80.09,EUR 500,EUR,1.0000
+2024-09-20T12:04:57.306Z,EXI2,SELL - MARKET,6.24295888,EUR 80.52,EUR 502.68,EUR,1.0000
+2024-09-24T17:42:17.966409Z,,CASH WITHDRAWAL,,,EUR -502.68,EUR,1.0000
+2024-12-03T20:54:38.622464Z,,CASH TOP-UP,,,EUR 200,EUR,1.0000
+2024-12-04T07:01:47.740Z,VUAA,BUY - MARKET,1.82607377,EUR 109.52,EUR 200,EUR,1.0000
+2024-12-04T22:23:10.578456Z,,CASH TOP-UP,,,EUR 100,EUR,1.0000
+2024-12-05T07:06:49.561Z,XNAS,BUY - MARKET,2.10638297,EUR 47,EUR 100,EUR,1.0000
+2024-12-06T14:10:01.468352Z,,CASH TOP-UP,,,USD 100,USD,1.0607`;
+const {out: revolut, skipped} = context.normalizeRevolutRows(revolutSample.split('\n').map(line => line.split(',')));
+assert.equal(revolut.length, 9);
+assert.equal(skipped, 0);
+assert.equal(context.recordsForAccount(revolut, 'Revolut|Revolut').length, 9);
+assert.equal(revolut[1].quantity, 6.24295888);
+assert.equal(revolut[1].fields.tradePrice, 80.09);
+assert.equal(revolut[3].amount, -502.68);
+const revolutPositions = context.reconstructPositions(revolut, []);
+assert.deepEqual(Array.from(revolutPositions.positions, position => [position.symbol, position.cost]), [['VUAA', 200], ['XNAS', 100]]);
+near(revolut[2].amount - revolutPositions.saleBasisInBase.get(revolut[2]), 2.68);
+assert.deepEqual(Array.from(context.revolutCashBalances(revolut), row => [row.currency, row.fields.endingCash]), [['EUR', 0], ['USD', 100]]);
+const revolutFlows = analyze(revolut).externalFlows;
+assert.equal(revolutFlows.length, 5);
+near(revolutFlows.find(flow => flow.date === '2024-12-06').amount, 100 / 1.0607);
+const revolutRates = context.window.portfolioFlowTools.rateLookup(revolut);
+const estimated = context.estimateRevolutNav(revolut, {}, revolutRates);
+assert.deepEqual(Object.entries(estimated).slice(0, 2), [['2024-07-25', 0], ['2024-07-26', 500]]);
+assert.equal(estimated['2024-09-24'], 0);
+near(estimated['2024-12-06'], 1.82607377 * 109.52 + 2.10638297 * 47 + 100 / 1.0607);
+const estimatedDates = Object.keys(estimated);
+const estimatedPerformance = performanceForNav(estimatedDates, Object.values(estimated), analyze(revolut));
+near(estimatedPerformance.pnl, 1.82607377 * 109.52 + 2.10638297 * 47 - (200 + 100 - 2.68));
+const withClose = context.estimateRevolutNav(revolut, {EXI2: {'2024-08-01': 81}}, revolutRates);
+near(withClose['2024-08-01'], revolut[1].quantity * 81);
+assert.deepEqual(Object.keys(context.estimateRevolutNav(revolut.slice(1), {}, revolutRates)), []);
+assert.deepEqual(Object.keys(context.estimateRevolutNav([revolut[0], revolut[2]], {}, revolutRates)), []);
+const recorded = context.revolutTradeReturn(revolut.slice(1), {}, revolutRates, '', '2024-12-06');
+near(recorded.pnl, estimatedPerformance.pnl);
+near(recorded.ratio, estimatedPerformance.pnl / 800);
+const periodTrades = context.revolutTradeReturn(revolut, {}, revolutRates, '2024-07-29', '2024-09-24');
+const openingMark = revolut[1].quantity * revolut[1].fields.tradePrice;
+near(periodTrades.pnl, 502.68 - openingMark);
+near(periodTrades.ratio, (502.68 - openingMark) / openingMark);
+const unmatched = context.revolutTradeReturn(revolut.slice(2), {}, revolutRates, '', '2024-12-06');
+assert(unmatched.partial);
+near(unmatched.pnl, recorded.pnl - 2.68);
+near(unmatched.ratio, unmatched.pnl / 300);
+const foreignTrades = context.normalizeRevolutRows([
+  revolutSample.split('\n')[0].split(','), ['2024-06-01', '', 'CASH TOP-UP', '', '', 'EUR 1000', 'EUR', '1'],
+  ['2024-06-02', 'ABC', 'BUY - LIMIT', '2', 'USD 50', 'USD 100', 'USD', '1.25'],
+  ['2024-06-04', 'ABC', 'SELL - MARKET', '1', 'USD 50', 'USD 50', 'USD', '1.10']
+]).out;
+const foreignInventory = context.reconstructPositions(foreignTrades, []);
+near(foreignInventory.saleBasisInBase.get(foreignTrades[2]), 40);
+near(foreignInventory.positions[0].baseCost, 40);
+assert.throws(() => context.normalizeRevolutRows([['Date', 'Close']]), /Revolut investment transactions CSV/);
+
+const etoroActivity = [
+  ['Account Activity'],
+  ['Date', 'Type', 'Details', 'Amount', 'Units / Contracts', 'Realized Equity Change', 'Balance', 'Position ID', 'Asset type'],
+  ['01-02-2025 09:00:00', 'Deposit', 'Bank transfer', 1000, '', 1000, 1000, '', ''],
+  ['02-02-2025 09:00:00', 'Open Position', 'AAPL/USD', 200, 2, 0, 800, 101, 'Stocks'],
+  ['03-02-2025 09:00:00', 'Open Position', 'AAPL/USD', 120, 1, 0, 680, 102, 'Stocks'],
+  ['04-02-2025 09:00:00', 'Position closed', 'AAPL/USD', 20, 2, 20, 900, 101, 'Stocks'],
+  ['05-02-2025 09:00:00', 'Withdrawal Fee', '', '(5.00)', '', -5, 895, '', ''],
+  ['05-02-2025 09:00:01', 'Withdraw Request', '', -100, '', -100, 795, '', ''],
+  ['06-02-2025 09:00:00', 'Dividend', 'AAPL/USD', 1, '', 1, 796, 102, 'Stocks']
+];
+const etoroClosed = [
+  ['Position ID', 'Action', 'Long / Short', 'Amount', 'Units / Contracts', 'Open Date', 'Close Date', 'Profit(USD)', 'Type'],
+  [101, 'Apple Inc (AAPL)', 'Long', 200, 2, 45690.375, 45692.375, 20, 'Stocks']
+];
+const etoroDividends = [
+  ['Date of Payment', 'Instrument Name', 'Net Dividend Received (USD)', 'Position ID'],
+  ['06-02-2025 09:00:00', 'Apple Inc (AAPL)', 1, 102]
+];
+const etoroSummary = [
+  ['Account Summary'], ['FEB 1, 2025 to FEB 6, 2025'], ['Unrealized Account Summary (USD)', 'Total (USD)'],
+  ['Beginning Unrealized Equity', 0], ['Ending Unrealized Equity', 916]
+];
+const {out: etoroRecords, skipped: etoroSkipped} = context.normalizeEtoroSheets([etoroActivity, etoroClosed, etoroDividends, etoroSummary]);
+assert.equal(etoroSkipped, 0);
+assert.equal(etoroRecords.length, 10);
+const etoroBuy = etoroRecords.find(record => record.type === 'BUY' && record.fields.positionId === '101');
+assert.equal(etoroBuy.date, '2025-02-02T09:00:00');
+const etoroSell = etoroRecords.find(record => record.type === 'SELL');
+assert.equal(etoroSell.amount, 220);
+assert.equal(etoroSell.fields.fifoPnlRealized, 20);
+assert.equal(etoroRecords.find(record => record.type === 'CashReportCurrency').fields.endingCash, 796);
+assert.equal(etoroRecords.filter(record => record.type === 'Dividend').length, 1);
+assert.deepEqual(Array.from(etoroRecords.filter(record => record.type === 'EquitySummaryByReportDateInBase'),
+  record => [record.date, record.fields.total]), [['2025-01-31', 0], ['2025-02-06', 916]]);
+assert.deepEqual(Array.from(reconstruct(etoroRecords), holding => [holding.symbol, holding.units, holding.cost]), [['AAPL', 1, 120]]);
+context.prices['FX:USD'] = {'2025-02-01': .9};
+const etoroFlows = analyze(etoroRecords).externalFlows;
+assert.deepEqual(Array.from(etoroFlows, flow => flow.amount), [900, -90]);
+const summaryByField = [
+  ['Start Date', '01/02/2025'], ['End Date', '06/02/2025'],
+  ['Unrealized Account Summary*', 'Total (USD)', 'Total (EUR)'],
+  ['Beginning Unrealized Equity', 0, 0], ['Ending Unrealized Equity', 930, 837]
+];
+const holdingsSheet = [
+  ['Snapshot Date', 'Asset', 'Position ID', 'Direction', 'Open Date', 'Units', 'Current Rate', 'Value in USD', 'Value in EUR', 'Type'],
+  [45694, 'Apple Inc (AAPL)', 102, 'Long', '03/02/2025', 1, 134, 134, 120.6, 'Stocks']
+];
+const withHoldings = context.normalizeEtoroSheets([etoroActivity, etoroClosed, summaryByField, holdingsSheet]).out;
+const [reportedPosition] = reconstruct(withHoldings);
+assert.deepEqual([reportedPosition.symbol, reportedPosition.units, reportedPosition.cost, reportedPosition.value], ['AAPL', 1, 120, 134]);
+assert.equal(reportedPosition.confirmed, true);
+assert.deepEqual(Array.from(withHoldings.filter(record => record.type === 'EquitySummaryByReportDateInBase'),
+  record => [record.date, record.currency, record.fields.total]), [['2025-01-31', 'EUR', 0], ['2025-02-06', 'EUR', 837]]);
+const movement = context.normalizeEtoroSheets([[etoroActivity[1],
+  ['05-02-2025 09:00:00', 'Transfer: EUR > USD', 'EUR', 100, '', 100, 100],
+  ['05-02-2025 09:00:01', 'Transfer: USD > EUR', 'EUR', -50, '', -50, 50],
+  ['05-02-2025 09:00:02', 'Withdraw Request', '-', -20, '', -20, 30],
+  ['05-02-2025 09:00:03', 'Withdraw Request Cancelled', 'EUR', 20, '', 20, 50]]]).out;
+assert.deepEqual(Array.from(movement.slice(0, 4), record => [record.type, record.amount]),
+  [['Deposit', 100], ['Withdrawal', -50], ['Withdrawal', -20], ['Deposit', 20]]);
+assert.throws(() => context.normalizeEtoroSheets([[['Date', 'Close'], ['2025-02-06', 5]]]), /No eToro transactions/);
 console.log('Position, basis and account transfer regression checks passed.');

@@ -45,7 +45,7 @@
       percent: item.cost ? item.pnl / Math.abs(item.cost) : NaN}));
   };
 
-  const closedAssetRows = (openRows, saleBasis) => {
+  const closedAssetRows = (openRows, saleBasis, saleBasisInBase) => {
     const openAssets = new Set(openRows.map(row => row.asset.toUpperCase()));
     const grouped = new Map();
     const records = portfolioRecords();
@@ -91,10 +91,12 @@
         let cost = Number.isFinite(basis) ? Math.abs(basis) : saleBasis.get(record);
         if (!Number.isFinite(cost) && Number.isFinite(brokerPnl)) cost = cash + (buy ? brokerPnl : -brokerPnl);
         const pnl = Number.isFinite(brokerPnl) ? brokerPnl : (cash - cost) * (buy ? -1 : 1);
-        if (!Number.isFinite(pnl)) return;
+        const baseCost = record.broker === 'Revolut' ? saleBasisInBase.get(record) : cost * rate;
+        const basePnl = record.broker === 'Revolut' ? cash * rate - baseCost : pnl * rate;
+        if (!Number.isFinite(basePnl)) return;
         item.valuedCloses += 1;
-        item.closedCost += cost >= 0 ? cost * rate : NaN;
-        item.closedPnl += pnl * rate;
+        item.closedCost += baseCost >= 0 ? baseCost : NaN;
+        item.closedPnl += basePnl;
       }
     });
     return [...grouped.values()].filter(item => !openAssets.has(item.asset.toUpperCase()) && item.closes > 0).map(item => {
@@ -115,9 +117,9 @@
   };
 
   const assetRows = () => {
-    const {positions, saleBasis} = reconstruct(portfolioRecords());
+    const {positions, saleBasis, saleBasisInBase} = reconstruct(portfolioRecords());
     const open = openAssetRows(positions);
-    const closed = closedAssetRows(open, saleBasis);
+    const closed = closedAssetRows(open, saleBasis, saleBasisInBase);
     return [...open, ...closed];
   };
 

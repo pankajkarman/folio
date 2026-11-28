@@ -34,7 +34,7 @@ function reportedNavSeries(rows, rateAt = currency => currency === 'EUR' ? 1 : N
     .map(([date, values]) => [date, sum([...values.values()])]));
 }
 
-function reconstructPositions(records, transferLegs) {
+function reconstructPositions(records, transferLegs, rateAt = () => NaN) {
   const epsilon = 1e-8;
   const inventory = new Map();
   const snapshots = new Map();
@@ -42,6 +42,7 @@ function reconstructPositions(records, transferLegs) {
   const warnings = [];
   const transferred = new Map();
   const saleBasis = new Map();
+  const saleBasisInBase = new Map();
   const timestamp = record => String(record.date).replace(/\D/g, '').padEnd(14, '0');
   const contractIds = new Map();
   const symbolKey = record => JSON.stringify([record.broker, holdingSymbol(record), record.currency]);
@@ -53,7 +54,8 @@ function reconstructPositions(records, transferLegs) {
     else if (contractIds.get(key) !== id) contractIds.set(key, null);
   }
   const keyFor = (record, account) => JSON.stringify([record.broker, account, record.currency,
-    (record.fields?.conid !== '0' && record.fields?.conid) || contractIds.get(symbolKey(record)) || holdingSymbol(record)]);
+    record.broker === 'eToro' && record.fields?.positionId ? record.fields.positionId :
+      (record.fields?.conid !== '0' && record.fields?.conid) || contractIds.get(symbolKey(record)) || holdingSymbol(record)]);
   function position(record, account) {
     const key = keyFor(record, account);
     if (!inventory.has(key)) inventory.set(key, {broker: record.broker, account, symbol: record.symbol,
@@ -61,6 +63,7 @@ function reconstructPositions(records, transferLegs) {
     return inventory.get(key);
   }
   for (const record of records) {
+    if (record.fields?.inventoryExcluded) continue;
     const type = record.type.toLowerCase();
     const time = timestamp(record);
     const account = ledgerAccount(record);
@@ -88,6 +91,7 @@ function reconstructPositions(records, transferLegs) {
   const order = event => event.transfer ? (event.quantity < 0 ? 1 : 2) : 0;
   events.sort((a, b) => a.time.localeCompare(b.time) || order(a) - order(b));
   const basis = lots => lots.reduce((total, lot) => total + lot.units * lot.price, 0);
+  const baseBasis = lots => lots.reduce((total, lot) => total + lot.units * lot.basePrice, 0);
   for (const event of events) {
     if (event.snapshot) {
       const {broker, account, date, groups} = event.snapshot;
@@ -157,7 +161,7 @@ function reconstructPositions(records, transferLegs) {
     while (remaining > epsilon && item.lots.length && Math.sign(item.lots[0].units) !== Math.sign(quantity)) {
       const lot = item.lots[0];
       const used = Math.min(remaining, Math.abs(lot.units));
-      consumed.push({units: used, price: lot.price});
+      consumed.push({...lot, units: used});
       lot.units += Math.sign(quantity) * used;
       remaining -= used;
       if (Math.abs(lot.units) < epsilon) item.lots.shift();
@@ -165,6 +169,7 @@ function reconstructPositions(records, transferLegs) {
     if (transfer && pairId && quantity < 0) transferred.set(pairId, consumed);
     if (!transfer && quantity < 0 && remaining <= epsilon) {
       saleBasis.set(record, Number.isFinite(soldBasis) ? Math.abs(soldBasis) : basis(consumed));
+      if (record.broker === 'Revolut') saleBasisInBase.set(record, baseBasis(consumed));
     }
     if (remaining > epsilon) {
       const carried = transfer && quantity > 0 && transferred.get(pairId);
@@ -180,7 +185,17 @@ function reconstructPositions(records, transferLegs) {
       const fee = Number.isFinite(n(record.fee)) && (!fields.ibCommissionCurrency || fields.ibCommissionCurrency === item.c)
         ? Math.abs(n(record.fee)) : 0;
       const unitCost = transfer ? transferCost : price * multiplier + (Number.isFinite(n(fields.tradePrice)) ? Math.sign(quantity) * fee / size : 0);
-      if (remaining > epsilon) item.lots.push({units: Math.sign(quantity) * remaining, price: unitCost});
+      const lot = {units: Math.sign(quantity) * remaining, price: unitCost};
+      if (!transfer && record.broker === 'Revolut' && Number.isFinite(n(fields.netCash))) {
+        // Total Amount has the executed cash value. The displayed share price can be rounded.
+        lot.price = Math.abs(n(fields.netCash)) / size;
+        const direct = n(fields.fxRateToBase);
+        const baseRate = fields.baseCurrency === 'EUR' ? 1 : rateAt(fields.baseCurrency, day(record.date));
+        const rate = record.currency === 'EUR' ? 1
+          : direct > 0 && baseRate > 0 ? direct * baseRate : rateAt(record.currency, day(record.date));
+        lot.basePrice = lot.price * rate;
+      }
+      if (remaining > epsilon) item.lots.push(lot);
     }
     item.units += quantity;
     if (Math.abs(item.units) < epsilon) inventory.delete(keyFor(record, account));
@@ -193,9 +208,10 @@ function reconstructPositions(records, transferLegs) {
       continue;
     }
     const {lots, ...holding} = item;
-    positions.push({...holding, cost: basis(lots)});
+    positions.push({...holding, cost: basis(lots), ...(item.broker === 'Revolut' ? {baseCost: baseBasis(lots)} : {})});
   }
   if (positions.some(item => !item.confirmed)) warnings.push('Positions after trades or transfers use available cost lots and the latest available mark.');
+  if (records.some(record => record.fields?.inventoryExcluded)) warnings.push('eToro derivative and short trades are recorded as activity. Open valuation needs broker-reported equity.');
   if (records.some(record => /split|merger|corporate/i.test(record.type))) warnings.push('Corporate actions require reconciliation; trade-only quantities may be incomplete.');
-  return {positions, saleBasis, warnings};
+  return {positions, saleBasis, saleBasisInBase, warnings};
 }
