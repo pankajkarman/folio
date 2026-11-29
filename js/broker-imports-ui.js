@@ -181,7 +181,7 @@
 
   const priceGroups = () => {
     const metadata = readPriceMetadata();
-    return Object.entries(prices).map(([series, values]) => {
+    return Object.entries(uploadedPrices).map(([series, values]) => {
       const dates = Object.keys(values || {}).sort();
       return {
         kind: 'price',
@@ -219,8 +219,8 @@
     if (group.kind === 'price') {
       const label = group.source || group.series;
       if (!confirm(`Unload ${label}? The ${group.series} series will be removed from valuations and charts.`)) return;
-      delete prices[group.series];
-      if (Object.keys(prices).length) localStorage.setItem('folio-prices-v9', JSON.stringify(prices));
+      delete uploadedPrices[group.series];
+      if (Object.keys(uploadedPrices).length) localStorage.setItem('folio-prices-v9', JSON.stringify(uploadedPrices));
       else localStorage.removeItem('folio-prices-v9');
       const metadata = readPriceMetadata();
       delete metadata[group.series];
@@ -249,7 +249,7 @@
     if (!items.length) {
       const empty = document.createElement('p');
       empty.className = 'loaded-files-empty';
-      empty.textContent = 'No broker or market history files are loaded.';
+      empty.textContent = 'No files loaded. Reports show the demo portfolio.';
       list.append(empty);
       return;
     }
@@ -277,7 +277,7 @@
         : `${group.broker} · ${group.records.length} records · ${dateRange}`;
       const state = document.createElement('span');
       state.className = 'loaded-file-state';
-      state.textContent = 'In use';
+      state.textContent = usingDemoPortfolio() ? 'Saved' : 'In use';
       details.append(name, meta);
       main.append(details, state);
 
@@ -304,8 +304,8 @@
     priceInput.onchange = async event => {
       const file = event.target.files?.[0];
       const series = document.getElementById('seriesKey')?.value.trim().toUpperCase();
-      await previousPriceChange.call(priceInput, event);
-      if (!file || !series || !prices[series]) return;
+      const loaded = await previousPriceChange.call(priceInput, event);
+      if (!file || !series || !loaded) return;
       const metadata = readPriceMetadata();
       metadata[series] = {source: file.name.slice(0, 160)};
       writePriceMetadata(metadata);

@@ -85,6 +85,7 @@
   const rateLookup = records => {
     const cache = typeof portfolioRenderCache === 'undefined' ? null : portfolioRenderCache;
     if (cache?.rates?.records === records) return cache.rates.lookup;
+    const prices = portfolioPrices();
     const history = new Map();
     records.forEach(record => {
       const currency = String(record.currency || record.fields?.fromCurrency || '').toUpperCase();
@@ -126,7 +127,7 @@
     if (!(value > 0) && !cash) {
       const multiplier = n(fields.multiplier) > 0 ? n(fields.multiplier) : 1;
       const transferPrice = n(fields.transferPrice || fields.closePrice || fields.tradePrice);
-      const price = transferPrice > 0 ? transferPrice : valueAtOrBefore(prices[holdingSymbol(record)], date);
+      const price = transferPrice > 0 ? transferPrice : valueAtOrBefore(portfolioPrices()[holdingSymbol(record)], date);
       value = price * quantity * multiplier;
       if (leg.tradeTransfer && !(value > 0)) {
         const reported = Math.abs(n(fields.netTradeMoneyInBase));
@@ -522,7 +523,7 @@
     const estimatedNav = estimatedRevolutNav.has(model.nav);
     const dates = model.dates || [];
     const portfolio = model.portfolio || [];
-    const flowAnalysis = analyze(imported, {account: model.accountScope});
+    const flowAnalysis = analyze(portfolioLedger(), {account: model.accountScope});
     const {returns: pr, performance, segmentStarts, fundedPeriods, intervalPnl, netFlow, pnl} = performanceForNav(dates, portfolio, flowAnalysis);
     const byDate = new Map(dates.map((date, index) => [date, performance[index]]));
     let segment = 0;

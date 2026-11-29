@@ -44,3 +44,30 @@
   padding: 7px 14px;
   font-size: 13px;
 }
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+  padding: 10px 15px;
+  border: 1px solid #cfe4dd;
+  border-radius: 9px;
+  background: #edf7f3;
+}
+
+.demo-banner[hidden] { display: none; }
+.demo-banner p { margin: 0; color: #405864; font-size: 13px; }
+.demo-banner strong { color: #173b38; }
+.demo-banner button {
+  min-height: 38px;
+  padding: 6px 12px;
+  border: 1px solid #aacfc2;
+  border-radius: 6px;
+  background: #fff;
+  color: #08644f;
+  font-size: 13px;
+  font-weight: 650;
+}
+.demo-banner button:hover { background: #dff2ea; }

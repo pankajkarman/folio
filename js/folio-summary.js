@@ -52,7 +52,7 @@
       currency = String(currency || '').toUpperCase();
       if (currency === 'EUR') return 1;
       if (directRate > 0) return directRate;
-      if (!uploaded.has(currency)) uploaded.set(currency, createDatedLookup(prices[`FX:${currency}`] || {}));
+      if (!uploaded.has(currency)) uploaded.set(currency, createDatedLookup(portfolioPrices()[`FX:${currency}`] || {}));
       const uploadedRate = uploaded.get(currency)(date);
       if (uploadedRate > 0) return uploadedRate;
       return historicalLookup.get(currency)?.(date) ?? NaN;
@@ -61,6 +61,7 @@
 
   const navModel = (records, account) => {
     const reconstruction = reconstruct(records);
+    const prices = portfolioPrices();
     let nav = accountNavSeries(reconstruction, records);
     if (account === 'all' && prices.NAV) nav = prices.NAV;
     const dates = Object.keys(nav).sort();
@@ -71,7 +72,7 @@
   };
 
   const currentHoldings = reconstruction => {
-    const rates = valuationRates(fullLedger(imported));
+    const rates = valuationRates(portfolioLedger());
     const positions = reconstruction.positions.map(position => {
       const valued = valuePosition(position, rates);
       return {symbol: position.symbol, units: position.units, price: valued.mark, value: valued.base,
@@ -135,7 +136,7 @@
     ];
     const restart = model.segmentStarts.lastIndexOf(true);
     if (restart > 0) periods.push(['Since restart', model.dates[restart]]);
-    const benchmarkAt = createDatedLookup(prices['^GSPC'] || {});
+    const benchmarkAt = createDatedLookup(portfolioPrices()['^GSPC'] || {});
     const benchmarkEnd = benchmarkAt(end);
     const rows = periods.map(([label, cutoff]) => {
       const index = Math.max(0, model.dates.findIndex(date => date >= cutoff));
@@ -160,7 +161,7 @@
     if (model.dates.length < 2) return '<div class="summary-empty">Import dated NAV history to build the return chart.</div>';
     const series = [['Portfolio', model.performance, model.segmentStarts]];
     ['^GSPC', 'QQQ', 'SMH', 'GLD'].forEach(key => {
-      const source = prices[key];
+      const source = portfolioPrices()[key];
       if (!source) return;
       const valueAt = createDatedLookup(source);
       const values = model.dates.map(valueAt);
@@ -171,10 +172,9 @@
   };
 
   const render = () => {
-    const ledger = fullLedger(imported);
     const records = portfolioRecords();
     const model = navModel(records, portfolioAccount);
-    const resolveFx = createFxResolver(ledger);
+    const resolveFx = createFxResolver(fullLedger(records));
     const holdings = currentHoldings(model.reconstruction);
     const holdingsValue = sum(holdings.map(item => item.value));
     const holdingsPnl = sum(holdings.map(item => item.pnl));

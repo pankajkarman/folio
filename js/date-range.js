@@ -33,9 +33,12 @@ function createPeriodSelector(id, label, buttonClass, onChange) {
       end.setCustomValidity('');
     }
   };
+  const markRange = button => {
+    for (const option of buttons) option.setAttribute('aria-pressed', String(option === button));
+  };
   const selectRange = (button, range) => {
     const focus = selector.contains(document.activeElement) ? document.activeElement : null;
-    for (const option of buttons) option.setAttribute('aria-pressed', String(option === button));
+    markRange(button);
     onChange(range);
     if (focus && document.activeElement === document.body) focus.focus({preventScroll: true});
   };
@@ -64,5 +67,11 @@ function createPeriodSelector(id, label, buttonClass, onChange) {
     selectRange(custom, appliedDates);
   });
 
+  document.addEventListener('portfoliosourcechange', () => {
+    appliedDates = undefined;
+    showDates(false);
+    markRange(selector.querySelector('button[value="all"]'));
+    onChange('all', false);
+  });
   return selector;
 }

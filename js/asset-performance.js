@@ -27,8 +27,7 @@
   const formatPnl = value => Number.isFinite(value) ? `${value >= 0 ? '+' : ''}${euro(value)}` : '—';
 
   const openAssetRows = positions => {
-    const ledger = fullLedger(imported);
-    const rates = valuationRates(ledger);
+    const rates = valuationRates(portfolioLedger());
     const grouped = new Map();
     for (const position of positions) {
       const {base, baseCost, basePnl} = valuePosition(position, rates);
@@ -252,6 +251,7 @@
   });
 
   const previousRefresh = refresh;
+  document.addEventListener('portfoliosourcechange', () => { positionScope = 'all'; });
   document.addEventListener('portfolioaccountchange', () => {
     if (!section.hidden) renderAssetPerformance();
   });

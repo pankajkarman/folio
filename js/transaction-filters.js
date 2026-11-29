@@ -93,6 +93,11 @@
     refreshOptions();
     renderTransactionBatch(true);
   };
+  document.addEventListener('portfoliosourcechange', () => {
+    selectedType = 'all';
+    selectedCurrency = 'all';
+    selectedBroker = 'all';
+  });
   document.addEventListener('portfolioaccountchange', refreshTransactions);
   const previousRefresh = refresh;
   refresh = () => {

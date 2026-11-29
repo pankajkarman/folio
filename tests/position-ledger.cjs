@@ -10,7 +10,8 @@ const context = vm.createContext({
   n: value => value == null || value === '' ? NaN : Number(value),
   sum: values => values.reduce((a, b) => a + b, 0)
 });
-for (const file of ['position-ledger.js', 'revolut-statement.js', 'etoro-statement.js', 'mfcentral-statement.js', 'portfolio-flows.js']) {
+context.portfolioPrices = () => context.prices;
+for (const file of ['position-ledger.js', 'revolut-statement.js', 'etoro-statement.js', 'mfcentral-statement.js', 'portfolio-flows.js', 'demo-portfolio.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../js', file), 'utf8'), context);
 }
 const {analyze, positionTransfers, performanceForNav} = context.window.portfolioFlowTools;
@@ -665,4 +666,25 @@ const unnamedSheet = context.normalizeMfCentralSheets([missingValueReport, [...h
 const reportPositions = reconstruct(unnamedSheet);
 assert.deepEqual(Array.from(reportPositions, ({units, value}) => [units, value]), [[400.9, 8651.42], [321.539, 5580.08]]);
 assert(unnamedSheet.some(record => record.fields.transactionID === 'T4'));
-console.log('Position, basis and account transfer regression checks passed.');
+
+const demo = context.createDemoPortfolio(new Date('2026-11-29T12:00:00Z'));
+context.prices = demo.prices;
+const demoPortfolio = context.reconstructPositions(demo.records, []);
+assert(demoPortfolio.positions.length > 1);
+assert.equal(demoPortfolio.warnings.length, 0);
+const demoNav = context.reportedNavSeries(demo.records.filter(record => record.type === 'EquitySummaryByReportDateInBase'));
+const demoDates = Object.keys(demoNav);
+const demoEnd = demoDates[demoDates.length - 1];
+assert.equal(demoEnd, '2026-11-27');
+assert(demoDates.length > 1250);
+assert(demoDates.every(date => demo.prices['^GSPC'][date] > 0));
+const demoCash = context.sum(demo.records.filter(record => record.type === 'CashReportCurrency').map(record => record.fields.endingCash));
+near(demoNav[demoEnd], context.sum(demoPortfolio.positions.map(position => position.value)) + demoCash);
+const demoFlows = analyze(demo.records);
+assert(demoFlows.externalFlows.some(flow => flow.amount < 0));
+assert(demoFlows.externalFlows.some(flow => flow.amount > 0));
+assert.equal(demoFlows.unresolvedDates.length, 0);
+const demoRealized = context.window.portfolioFlowTools.monthlyRealizedPnl(demo.records, demoPortfolio);
+assert(demoRealized.some(year => year.amounts.some(value => value > 0)));
+assert(demoRealized.some(year => year.amounts.some(value => value < 0)));
+console.log('Position, basis, account transfer and demo portfolio regression checks passed.');

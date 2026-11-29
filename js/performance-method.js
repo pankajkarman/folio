@@ -3,7 +3,7 @@
   const previousRender = renderAnalyticsExperience;
 
   const flowAnalysis = account => {
-    const records = recordsForAccount(imported, account || 'all');
+    const records = recordsForAccount(portfolioLedger(), account || 'all');
     if (window.portfolioFlowTools) return window.portfolioFlowTools.analyze(records);
     const fxHistory = new Map();
     records.slice().sort((a, b) => String(a.date).localeCompare(String(b.date))).forEach(record => {
@@ -19,7 +19,7 @@
     const rateAt = (currency, date) => {
       currency = String(currency || '').toUpperCase();
       if (currency === 'EUR') return 1;
-      const uploaded = prices[`FX:${currency}`] || {};
+      const uploaded = portfolioPrices()[`FX:${currency}`] || {};
       const uploadedDate = Object.keys(uploaded).filter(value => value <= date).sort().at(-1);
       const uploadedRate = n(uploaded[uploadedDate]);
       if (uploadedRate > 0) return uploadedRate;
@@ -117,7 +117,7 @@
     top.querySelector('.absolute-value-cards')?.remove();
     const dates = analytics.dates || [];
     const values = analytics.portfolio || [];
-    const records = recordsForAccount(imported, analytics.accountScope || 'all');
+    const records = recordsForAccount(portfolioLedger(), analytics.accountScope || 'all');
     const lastRecord = records.reduce((latest, record) => {
       const date = day(record.date);
       return date > latest ? date : latest;
@@ -163,7 +163,7 @@
   };
 
   const recordedRevolutReturn = (analytics, range) => {
-    const records = recordsForAccount(imported, analytics.accountScope || 'all');
+    const records = recordsForAccount(portfolioLedger(), analytics.accountScope || 'all');
     const revolut = records.filter(record => record.broker === 'Revolut');
     const lastRecord = revolut.reduce((latest, record) => {
       const date = day(record.date);
@@ -174,11 +174,11 @@
     if (typeof range !== 'string' && (start === end || (!analytics.dates.length &&
       !revolut.some(record => day(record.date) >= start && day(record.date) <= end)))) return null;
     const rateAt = window.portfolioFlowTools.rateLookup(fullLedger(records));
-    return {...revolutTradeReturn(revolut, prices, rateAt, start, end), end};
+    return {...revolutTradeReturn(revolut, portfolioPrices(), rateAt, start, end), end};
   };
 
   const realizedPerformance = (analytics, range) => {
-    const records = recordsForAccount(imported, analytics.accountScope || 'all');
+    const records = recordsForAccount(portfolioLedger(), analytics.accountScope || 'all');
     if (!records.some(record => ['Revolut', 'eToro', mfCentralBroker].includes(record.broker))) return null;
     const lastRecord = records.reduce((latest, record) => {
       const date = day(record.date);

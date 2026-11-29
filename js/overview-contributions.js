@@ -5,7 +5,8 @@
 
   const navSeries = records => {
     const nav = accountNavSeries(reconstruct(records), records);
-    return portfolioAccount === 'all' && prices.NAV ? prices.NAV : nav;
+    const importedNav = portfolioPrices().NAV;
+    return portfolioAccount === 'all' && importedNav ? importedNav : nav;
   };
 
   const renderContributionCurve = () => {
@@ -49,9 +50,9 @@
     renderContributionCurve();
   };
 
-  periods.append(createPeriodSelector('overviewCustomDates', 'Portfolio chart time period', 'periods', selection => {
+  periods.append(createPeriodSelector('overviewCustomDates', 'Portfolio chart time period', 'periods', (selection, redraw = true) => {
     range = selection;
-    withPortfolioRender(renderContributionCurve);
+    if (redraw) withPortfolioRender(renderContributionCurve);
   }));
   renderContributionCurve();
 })();

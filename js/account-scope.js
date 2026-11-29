@@ -3,10 +3,12 @@
   const buttons = scope.querySelector('.global-account-buttons');
   const navigation = document.getElementById('pageNav');
   const currentPage = () => navigation.querySelector('.active')?.dataset.page || 'Overview';
+  const demoBanner = document.getElementById('demoBanner');
+  let demoMode = usingDemoPortfolio();
   let overviewAccount = portfolioAccount;
 
   function showAccounts() {
-    const keys = [...new Set(imported.map(ledgerAccountKey))].sort();
+    const keys = [...new Set(portfolioLedger().map(ledgerAccountKey))].sort();
     if (portfolioAccount !== 'all' && !keys.includes(portfolioAccount)) portfolioAccount = 'all';
     if ([...buttons.children].map(button => button.dataset.portfolioAccount).join('\n') !== ['all', ...keys].join('\n')) {
       buttons.replaceChildren(...['all', ...keys].map(key => {
@@ -35,6 +37,13 @@
 
   const refreshData = refresh;
   refresh = () => withPortfolioRender(() => {
+    const demo = usingDemoPortfolio();
+    demoBanner.hidden = !demo;
+    if (demo !== demoMode) {
+      demoMode = demo;
+      portfolioAccount = 'all';
+      document.dispatchEvent(new Event('portfoliosourcechange'));
+    }
     showAccounts();
     refreshData();
     overviewAccount = portfolioAccount;
@@ -69,6 +78,9 @@
     });
   });
 
-  showAccounts();
+  document.getElementById('openBrokerImport').onclick = () => {
+    navigation.querySelector('[data-page="Broker imports"]').click();
+    document.getElementById('statementFile').focus();
+  };
   refresh();
 })();
