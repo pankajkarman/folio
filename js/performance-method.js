@@ -1,6 +1,7 @@
 (() => {
   let returnMethod = 'mwr';
   const previousRender = renderAnalyticsExperience;
+  const realizedReturnBrokers = new Set(['Revolut', 'eToro', mfCentralBroker]);
 
   const flowAnalysis = account => {
     const records = recordsForAccount(portfolioLedger(), account || 'all');
@@ -52,12 +53,12 @@
   const moneyWeightedReturn = (dates, values, flows, startIndex, endIndex) =>
     window.portfolioFlowTools.moneyWeighted(dates[startIndex], values[startIndex], dates[endIndex], values[endIndex], flows).cumulative;
 
-  const mwrModel = (analytics, flows) => {
+  const mwrPerformance = (analytics, flows) => {
     const dates = analytics.dates;
     const values = analytics.portfolio;
     let start = 0;
     let funded = false;
-    const performance = values.map((_, index) => {
+    return values.map((_, index) => {
       if (analytics.segmentStarts[index]) {
         start = index;
         funded = false;
@@ -67,21 +68,6 @@
       if (!Number.isFinite(analytics.performance[index])) return NaN;
       return !funded ? 100 : 100 * (1 + moneyWeightedReturn(dates, values, flows, start, index));
     });
-    const monthlyReturns = Array(Math.max(0, dates.length - 1)).fill(0);
-    const monthIntervals = new Map();
-    dates.slice(1).forEach((date, intervalIndex) => {
-      const month = date.slice(0, 7);
-      if (!monthIntervals.has(month)) monthIntervals.set(month, []);
-      monthIntervals.get(month).push(intervalIndex);
-    });
-    monthIntervals.forEach(intervals => {
-      const first = intervals[0];
-      const last = intervals.at(-1);
-      monthlyReturns[last] = intervals.some(index => analytics.segmentStarts[index + 1]) ||
-        !intervals.some(index => analytics.fundedPeriods[index])
-        ? NaN : moneyWeightedReturn(dates, values, flows, first, last + 1);
-    });
-    return {performance, monthlyReturns};
   };
 
   const totalReturn = (values, fundedPeriods) => {
@@ -112,7 +98,7 @@
     return {amount, currency: record.fields?.ibCommissionCurrency || record.currency};
   };
 
-  const addAbsoluteValueCards = (top, analytics, flows, range, realized) => {
+  const addAbsoluteValueCards = (top, analytics, flows, range, realizedRows) => {
     if (!top) return;
     top.querySelector('.absolute-value-cards')?.remove();
     const dates = analytics.dates || [];
@@ -135,8 +121,8 @@
     const netFlows = sum(capitalFlows.map(flow => flow.amount));
     const investment = hasOpening ? startValue + netFlows : capitalFlows.length ? netFlows : NaN;
     const navReturn = hasOpening && Number.isFinite(endValue) && dates.length > 1 ? endValue - startValue - netFlows : NaN;
-    const useRealized = realized?.rows.length && (analytics.estimatedNav || dates.length < 2 || !hasOpening || !Number.isFinite(endValue));
-    const absoluteReturn = useRealized ? realized.total : navReturn;
+    const useRealized = realizedRows.length && (analytics.estimatedNav || dates.length < 2 || !hasOpening || !Number.isFinite(endValue));
+    const absoluteReturn = useRealized ? sum(realizedRows.map(row => row.yearTotal)) : navReturn;
     const returnLabel = useRealized ? 'Realized total returns' : analytics.estimatedNav ? 'Estimated NAV return' : 'NAV total returns';
     const returnNote = useRealized ? 'Recorded sales and redemptions from MF, eToro and Revolut' : analytics.estimatedNav
       ? 'Based on available prices and transaction cash' : 'Includes income, cash, FX, taxes and costs';
@@ -177,32 +163,26 @@
     return {...revolutTradeReturn(revolut, portfolioPrices(), rateAt, start, end), end};
   };
 
-  const realizedPerformance = (analytics, range) => {
-    const records = recordsForAccount(portfolioLedger(), analytics.accountScope || 'all');
-    if (!records.some(record => ['Revolut', 'eToro', mfCentralBroker].includes(record.broker))) return null;
-    const lastRecord = records.reduce((latest, record) => {
+  const periodPnl = (analytics, range) => {
+    const records = portfolioRecords();
+    const navDates = Object.keys(analytics.nav).sort();
+    let firstRecord = navDates[0] || '';
+    let lastRecord = navDates.at(-1) || '';
+    for (const record of records) {
       const date = day(record.date);
-      return !record.fields?.periodBoundary && /^\d{4}-\d{2}-\d{2}$/.test(date) && date > latest ? date : latest;
-    }, analytics.dates.at(-1) || '');
+      if (record.fields?.periodBoundary || !/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      if (!firstRecord || date < firstRecord) firstRecord = date;
+      if (date > lastRecord) lastRecord = date;
+    }
     const {start, end} = performanceDateBounds(lastRecord, range);
-    const rows = window.portfolioFlowTools.monthlyRealizedPnl(records, reconstruct(records), start, end);
-    return {rows, total: sum(rows.map(row => row.yearTotal))};
-  };
-
-  const renderRealizedPnl = (anchor, realized) => {
-    if (!anchor || !realized) return;
-    const {rows} = realized;
-    const section = document.createElement('section');
-    section.className = 'report-section';
-    section.id = 'monthlyRealizedPnl';
-    section.innerHTML = `<article class="card exact-panel">
-      <header class="panel-head"><h3 class="monthly-euro-title">Monthly realized PnL (EUR)</h3>
-      <p>Gains and losses on recorded sales and redemptions from MF, Revolut and EToro. Uses broker-reported results or matched purchase costs.</p></header>
-      ${rows.length ? `${monthlyEuroHeatmap('Monthly realized PnL in euros', 'monthly-realized-pnl-table', rows)}
-        <p class="unit-note">*Year totals cover the selected period. Months without recorded gains or losses and sales with missing cost or FX count as zero.</p>`
-        : '<p class="unit-note">No dated records in the selected period.</p>'}
-    </article>`;
-    anchor.after(section);
+    const {monthlyRealizedPnl, monthlyTotalPnl} = window.portfolioFlowTools;
+    const inventory = reconstruct(records);
+    const realizedRows = monthlyRealizedPnl(records, inventory, start, end);
+    const realizedReturnRows = records.some(record => record.broker === 'IBKR')
+      ? monthlyRealizedPnl(records, inventory, start, end, realizedReturnBrokers) : realizedRows;
+    const totalRows = monthlyTotalPnl(records, realizedRows,
+      start > firstRecord ? start : firstRecord, end < lastRecord ? end : lastRecord);
+    return {totalRows, realizedReturnRows};
   };
 
 
@@ -226,8 +206,8 @@
     const analytics = analyticsModel(range);
     const flows = analytics.dates.length ? performanceFlows(analytics.dates[0], analytics.dates.at(-1), analytics.accountScope) : [];
     const flowCount = flows.filter(flow => Number.isFinite(flow.amount)).length;
-    const mwr = returnMethod === 'mwr' ? mwrModel(analytics, flows) : null;
-    const performance = returnMethod === 'twr' ? analytics.performance : mwr.performance;
+    const useMoneyWeights = returnMethod === 'mwr';
+    const performance = useMoneyWeights ? mwrPerformance(analytics, flows) : analytics.performance;
     const restart = analytics.segmentStarts.lastIndexOf(true);
     const measured = window.portfolioFlowTools.lastMeasuredSpan(performance, analytics.segmentStarts, analytics.fundedPeriods);
     const start = measured?.start ?? Math.max(0, restart);
@@ -241,9 +221,8 @@
     const total = totalReturn(linkedPerformance, fundedPeriods);
     const tradeReturn = total === '—' ? recordedRevolutReturn(analytics, range) : null;
     const useTradeReturn = total === '—' && Number.isFinite(tradeReturn?.ratio);
-    const realized = realizedPerformance(analytics, range);
+    const pnl = periodPnl(analytics, range);
     const shownTotal = useTradeReturn ? pct(tradeReturn.ratio) : total;
-    const monthlyReturns = returnMethod === 'twr' ? analytics.pr : mwr.monthlyReturns;
     const methodLabel = returnMethod.toUpperCase();
     addMethodSelector();
     const methodStatus = document.querySelector('#analytics [data-return-method-status]');
@@ -267,7 +246,7 @@
     const cards = top?.querySelector('.performance-cards:not(.relative-metrics)')?.querySelectorAll('.metric-card');
     const metrics = comparisonMetrics(linkedPerformance, analytics.dates.slice(start, end + 1), fundedPeriods);
     if (analytics.estimatedNav) metrics.fill('—', 1, 4);
-    if (mwr && measured) {
+    if (useMoneyWeights && measured) {
       const {dates, portfolio} = analytics;
       metrics[0] = pct(window.portfolioFlowTools.moneyWeighted(dates[start], portfolio[start], dates[end], portfolio[end], flows).annualized);
     }
@@ -299,18 +278,17 @@
     });
     const relativeMetrics = top?.querySelector('.relative-metrics');
     if (relativeMetrics) relativeMetrics.hidden = returnMethod === 'mwr' || analytics.estimatedNav;
-    addAbsoluteValueCards(top, analytics, flows, range, realized);
+    addAbsoluteValueCards(top, analytics, flows, range, pnl.realizedReturnRows);
 
     const strategy = find('Strategy comparison')?.querySelector('.report-panel');
     if (strategy) strategy.innerHTML = table(['Strategy','Total return','Annualized return','Volatility (TWR)','Sharpe (TWR)','Sortino (TWR)','Maximum drawdown (TWR)','Wealth multiple'],[[`Portfolio · ${methodLabel}`,total,...metrics],['^GSPC',totalReturn(analytics.bv),...comparisonMetrics(analytics.bv,analytics.common)]]);
 
-    const monthly = find('Monthly returns');
-    const monthlyPanel = monthly?.querySelector('.exact-panel');
-    const monthlyMethod = returnMethod === 'twr'
-      ? 'Percentages use time-weighted returns.'
-      : 'Percentages use money-weighted returns.';
-    if (monthlyPanel) monthlyPanel.innerHTML = exactMonthlyReturns({...analytics, pr: monthlyReturns}, monthlyMethod);
-    renderRealizedPnl(monthly || top, realized);
+    const monthlyMethod = useMoneyWeights
+      ? 'Money-weighted return (MWR) reflects when deposits and withdrawals occur.'
+      : 'Time-weighted return (TWR) removes the effect of deposits and withdrawals.';
+    const monthlyRows = window.portfolioFlowTools.monthlyReturnRows(analytics, flows, returnMethod);
+    document.getElementById('performanceReturnHeatmaps').innerHTML = exactMonthlyReturns(monthlyRows, monthlyMethod)
+      + totalPnlHeatmap(pnl.totalRows);
 
     const terminal = find('Portfolio chart');
     const frames = terminal?.querySelectorAll('.exact-terminal .plot-frame');

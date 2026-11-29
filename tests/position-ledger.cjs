@@ -6,9 +6,10 @@ const vm = require('vm');
 const context = vm.createContext({
   window: {}, prices: {}, analyticsModel() {},
   norm: value => String(value).toLowerCase().replace(/[^a-z0-9]/g, ''),
-  day: date => date.slice(0, 10),
+  day: date => String(date).slice(0, 10).replace(/^(\d{4})(\d{2})(\d{2}).*$/, '$1-$2-$3'),
   n: value => value == null || value === '' ? NaN : Number(value),
-  sum: values => values.reduce((a, b) => a + b, 0)
+  sum: values => values.reduce((a, b) => a + b, 0),
+  compound: returns => returns.reduce((wealth, rate) => wealth * (1 + rate), 1) - 1
 });
 context.portfolioPrices = () => context.prices;
 for (const file of ['position-ledger.js', 'revolut-statement.js', 'etoro-statement.js', 'mfcentral-statement.js', 'portfolio-flows.js', 'demo-portfolio.js']) {
@@ -177,7 +178,7 @@ const firstFundedGain = performanceForNav(fundingDates, [1000, 0, 0, 510, 510], 
 assert.equal(firstFundedGain.segmentStarts[2], true);
 assert.equal(firstFundedGain.performance[3], 102);
 
-const {moneyWeighted, benchmarkWithFlows, lastMeasuredSpan} = context.window.portfolioFlowTools;
+const {moneyWeighted, benchmarkWithFlows, lastMeasuredSpan, monthlyReturnRows} = context.window.portfolioFlowTools;
 const near = (actual, expected) => assert(Math.abs(actual - expected) < 1e-10, `${actual} should equal ${expected}`);
 const [start, gain, exit, idle, end] = fundingDates;
 const fullWithdrawal = [{date: exit, amount: -1100}];
@@ -207,6 +208,31 @@ near(-1000 - 210 / dailyGrowth + 108 / dailyGrowth ** 3 + 1210 / dailyGrowth ** 
 assert(Number.isFinite(benchmarkReturn.annualized));
 near(benchmarkWithFlows(start, 1000, exit, fullWithdrawal, benchmarkCloses), -20);
 assert(Number.isNaN(benchmarkWithFlows(start, 1000, end, datedFlows, {[gain]: 105})));
+
+const monthlyReturnsFor = (dates, portfolio, flows, method) => {
+  const model = performanceForNav(dates, portfolio, {externalFlows: flows, unresolvedDates: []});
+  return monthlyReturnRows({...model, dates, portfolio, pr: model.returns}, flows, method)[0];
+};
+const returnDates = ['2024-01-31', '2024-02-10', '2024-02-29', '2024-03-31'];
+const returnNav = [100, 1000, 1500, 1650];
+const returnFlows = [{date: returnDates[1], amount: 950}];
+const monthlyTwr = monthlyReturnsFor(returnDates, returnNav, returnFlows, 'twr');
+near(monthlyTwr.rates[1], -.25);
+near(monthlyTwr.yearRate, -.175);
+const monthlyMwr = monthlyReturnsFor(returnDates, returnNav, returnFlows, 'mwr');
+near(monthlyMwr.rates[1], moneyWeighted(returnDates[0], 100, returnDates[2], 1500, returnFlows).cumulative);
+assert(monthlyMwr.rates[1] > .5);
+near(monthlyMwr.yearRate, moneyWeighted(returnDates[0], 100, returnDates[3], 1650, returnFlows).cumulative);
+assert(Math.abs(monthlyMwr.yearRate - context.compound(monthlyMwr.rates.slice(1, 3))) > .01);
+
+const sparseDates = ['2024-01-31', '2024-03-15', '2024-03-29', '2024-05-31'];
+for (const method of ['twr', 'mwr']) {
+  const sparse = monthlyReturnsFor(sparseDates, [100, 1000, 1050, 1200], [], method);
+  assert(Number.isNaN(sparse.rates[1]));
+  near(sparse.rates[2], .05);
+  assert(Number.isNaN(sparse.rates[4]));
+  near(sparse.yearRate, 11);
+}
 
 const {returnRiskMetrics} = context.window.portfolioFlowTools;
 const risk = returns => returnRiskMetrics(returns.map(result => ({result, duration: 86400000})));
@@ -441,7 +467,7 @@ const partialMf = context.normalizeMfCentralSheets([[mfTransactionColumns,
 assert.equal(partialMf[0].quantity, 35);
 assert.equal(reconstruct(partialMf)[0].units, 25);
 assert(Number.isNaN(reconstruct(partialMf)[0].cost));
-const {monthlyRealizedPnl, rateLookup} = context.window.portfolioFlowTools;
+const {monthlyRealizedPnl, monthlyTotalPnl, rateLookup} = context.window.portfolioFlowTools;
 const realize = (records, from, to) => monthlyRealizedPnl(records,
   context.reconstructPositions(records, [], rateLookup(records)), from, to);
 const [mfRealized] = realize(mfScope);
@@ -464,6 +490,48 @@ assert.equal(etoroScope.length, etoroRecords.length);
 assert.equal(realize(etoroScope)[0].amounts[1], 18);
 const etoroReported = context.normalizeEtoroSheets([[etoroClosed[0].concat('Profit(EUR)'), etoroClosed[1].concat(17.75)]]).out;
 assert.equal(realize(etoroReported)[0].amounts[1], 17.75);
+
+const pnlBuy = {...row('A', '2024-01-02', 'BUY', 1, {tradePrice: 100}), amount: -100};
+const pnlSale = {...row('A', '2024-02-08', 'SELL', 1, {tradePrice: 130}), amount: 130};
+const unvaluedSale = row('B', '2024-03-20', 'SELL', 1, {fifoPnlRealized: -7});
+const pnlLedger = [pnlBuy, pnlSale, unvaluedSale];
+const totalFor = (records, from = '2024-01-02', to = '2024-03-31') =>
+  monthlyTotalPnl(records, realize(records, from, to), from, to)[0];
+context.prices.XYZ = {'2024-01-31': 120, '2024-02-28': 145};
+assert.equal(realize(pnlLedger)[0].amounts[1], 30);
+assert.deepEqual(Array.from(totalFor(pnlLedger).amounts.slice(0, 3)), [20, 10, -7]);
+assert.equal(totalFor(pnlLedger).yearTotal, 23);
+assert.equal(totalFor(pnlLedger, '2024-02-01', '2024-02-29').yearTotal, 10);
+assert.equal(totalFor(context.recordsForAccount(pnlLedger, 'IBKR|B')).yearTotal, -7);
+delete context.prices.XYZ;
+assert.deepEqual(Array.from(totalFor(pnlLedger).amounts.slice(0, 3)), [0, 30, -7]);
+assert.equal(totalFor(pnlLedger).missingUnrealized[1], true);
+
+const stockMark = (account, date, stock, cash) => row(account, date, 'EquitySummaryByReportDateInBase', '',
+  {stock, cash, total: stock + cash});
+const stockBuy = row('A', '2024-02-05', 'BUY', 1, {assetCategory: 'STK', netCash: -100});
+const stockSale = row('A', '2024-02-08', 'SELL', 1, {assetCategory: 'STK', netCash: 130, fifoPnlRealized: 30});
+const stockPnlLedger = [stockMark('A', '2024-01-31', 120, 200), stockBuy, stockSale,
+  stockMark('A', '2024-02-29', 150, 700), unvaluedSale];
+assert.equal(realize(stockPnlLedger)[0].amounts[1], 30);
+const stockOnly = totalFor(context.recordsForAccount(stockPnlLedger, 'IBKR|A'), '2024-02-01', '2024-02-29');
+assert.equal(stockOnly.amounts[1], 60); // €30 securities value change + €30 net sales. Cash changes are excluded.
+assert.equal(stockOnly.missingUnrealized[1], false);
+assert.equal(totalFor(stockPnlLedger, '2024-02-01', '2024-03-31').yearTotal, 53);
+assert.equal(totalFor([...stockPnlLedger, row('A', '2024-01-31', 'OpenPosition', 1,
+  {assetCategory: 'OPT'})], '2024-02-01', '2024-02-29').amounts[1], 30);
+
+const ibkrReported = row('A', '2024-02-29', 'EquitySummaryByReportDateInBase', '',
+  {changeInUnrealized: 45, unrealizedFrom: '2024-02-01', periodBoundary: true});
+assert.equal(totalFor([...stockPnlLedger, ibkrReported], '2024-02-01', '2024-02-29').amounts[1], 75);
+assert.equal(totalFor([...stockPnlLedger, ibkrReported, stockMark('A', '2024-02-01', 120, 200)],
+  '2024-02-02', '2024-02-29').amounts[1], 60);
+
+const pnlSnapshots = [
+  row('A', '2024-01-31', 'OpenPosition', 1, {costBasisMoney: 100, positionValue: 125}),
+  row('A', '2024-02-29', 'OpenPosition', 1, {costBasisMoney: 100, positionValue: 140})
+];
+assert.deepEqual(Array.from(totalFor(pnlSnapshots, '2024-01-31', '2024-02-29').amounts.slice(0, 2)), [0, 15]);
 assert.equal(context.mfCentralDate('31-Feb-2024'), '');
 assert.throws(() => context.normalizeMfCentralSheets([[['Date', 'Close'], ['2024-02-06', 5]]]), /No MFCentral records/);
 

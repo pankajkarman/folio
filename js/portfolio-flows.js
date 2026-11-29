@@ -1,7 +1,7 @@
 (() => {
   const seriesDates = new WeakMap();
-  const valueAtOrBefore = (series, date) => {
-    if (!series || typeof series !== 'object') return NaN;
+  const dateAtOrBefore = (series, date) => {
+    if (!series || typeof series !== 'object') return;
     if (!seriesDates.has(series)) seriesDates.set(series, Object.keys(series).sort());
     const dates = seriesDates.get(series);
     let low = 0;
@@ -12,8 +12,9 @@
       if (dates[middle] <= date) { match = middle; low = middle + 1; }
       else high = middle - 1;
     }
-    return match >= 0 ? n(series[dates[match]]) : NaN;
+    return dates[match];
   };
+  const valueAtOrBefore = (series, date) => n(series?.[dateAtOrBefore(series, date)]);
 
   const historyValueAt = (entries, date) => {
     let low = 0;
@@ -278,8 +279,9 @@
     analysis.unresolvedDates.forEach(date => recordMonth(date, NaN));
   });
 
-  const realizedBrokers = new Set(['Revolut', 'eToro', 'MFCentral']);
-  const realizedSale = record => /^(sell\b|position closed\b|close position\b)/i.test(record.type);
+  const realizedBrokers = new Set(['IBKR', 'Revolut', 'eToro', 'MFCentral']);
+  const realizedSale = record => /^(sell\b|position closed\b|close position\b)/i.test(record.type) ||
+    (record.broker === 'IBKR' && /^buy$/i.test(record.type) && /(?:^|[;,])C(?:$|[;,])/i.test(record.fields?.openCloseIndicator));
   const realizedSalePnl = (record, inventory, rateAt) => {
     const fields = record.fields || {};
     const reportedEur = n(fields.fifoPnlRealizedInBase);
@@ -291,31 +293,214 @@
     if (!(rate > 0)) return NaN;
     const reported = n(fields.fifoPnlRealized);
     if (Number.isFinite(reported)) return reported * rate;
+    const shortClose = /^buy$/i.test(record.type);
     // Some eToro CSVs label the realized gain itself as the closing amount.
-    if (record.type.toLowerCase() !== 'sell' && !record.fields?.netCash) return NaN;
+    if (!/^(buy|sell)$/i.test(record.type) && !fields.netCash) return NaN;
     let proceeds = n(fields.netCash);
     if (!Number.isFinite(proceeds)) proceeds = Math.abs(n(record.amount));
     if (!Number.isFinite(proceeds)) {
       const fee = !fields.ibCommissionCurrency || fields.ibCommissionCurrency === record.currency ? n(record.fee) : NaN;
-      proceeds = Math.abs(n(record.quantity)) * n(fields.tradePrice) * (n(fields.multiplier) || 1) - (Math.abs(fee) || 0);
+      proceeds = Math.abs(n(record.quantity)) * n(fields.tradePrice) * (n(fields.multiplier) || 1)
+        + (shortClose ? 1 : -1) * (Math.abs(fee) || 0);
     }
     if (record.broker === 'Revolut') return proceeds * rate - inventory.saleBasisInBase.get(record);
     const statedCost = n(fields.costBasis);
     const cost = Number.isFinite(statedCost) ? Math.abs(statedCost) : inventory.saleBasis.get(record);
-    return (proceeds - cost) * rate;
+    return (shortClose ? cost - Math.abs(proceeds) : proceeds - cost) * rate;
   };
 
-  const monthlyRealizedPnl = (records, inventory, from = '', to = '9999-12-31') => {
+  const monthlyRealizedPnl = (records, inventory, from = '', to = '9999-12-31', brokers = realizedBrokers) => {
     const rateAt = rateLookup(fullLedger(records));
-    return monthlyAmounts(recordMonth => {
+    const accountsByMonth = new Map();
+    const rows = monthlyAmounts(recordMonth => {
       for (const record of records) {
-        if (!realizedBrokers.has(record.broker) || record.fields?.periodBoundary) continue;
+        if (!brokers.has(record.broker) || record.fields?.periodBoundary) continue;
         const date = day(record.date);
         if (date < from || date > to) continue;
         const pnl = realizedSale(record) ? realizedSalePnl(record, inventory, rateAt) : 0;
-        recordMonth(date, Number.isFinite(pnl) ? pnl : 0);
+        const amount = Number.isFinite(pnl) ? pnl : 0;
+        recordMonth(date, amount);
+        if (record.broker === 'IBKR' && amount) {
+          const month = date.slice(0, 7);
+          if (!accountsByMonth.has(month)) accountsByMonth.set(month, new Map());
+          const accounts = accountsByMonth.get(month);
+          const account = ledgerAccountKey(record);
+          accounts.set(account, (accounts.get(account) || 0) + amount);
+        }
       }
     }, 0);
+    return rows.map(row => ({...row, accounts: row.amounts.map((_, month) =>
+      accountsByMonth.get(`${row.year}-${String(month + 1).padStart(2, '0')}`))}));
+  };
+
+  const ibkrStockTradeCash = (record, date, rateAt) => {
+    const fields = record.fields || {};
+    const direct = n(fields.fxRateToBase);
+    const baseRate = rateAt(fields.baseCurrency || 'EUR', date);
+    const rate = direct > 0 && baseRate > 0 ? direct * baseRate : rateAt(record.currency, date);
+    const net = n(fields.netCash);
+    if (Number.isFinite(net)) return net * rate;
+    const proceeds = n(fields.proceeds);
+    const gross = Number.isFinite(proceeds) ? Math.abs(proceeds)
+      : Math.abs(n(record.quantity)) * n(fields.tradePrice) * (n(fields.multiplier) || 1);
+    const fee = Math.abs(n(record.fee)) || 0;
+    const commissionCurrency = fields.ibCommissionCurrency || record.currency;
+    const commission = fee ? fee * (commissionCurrency === record.currency ? rate : rateAt(commissionCurrency, date)) : 0;
+    return (/^buy$/i.test(record.type) ? -gross : gross) * rate - commission;
+  };
+
+  const ibkrPnlHistory = (records, transfers, rateAt) => {
+    const accounts = new Map();
+    const stock = /^(STK|STOCKS?|ETF)$/i;
+    const cash = /^(CASH|FOREX|FX)$/i;
+    for (const record of records) {
+      if (record.broker !== 'IBKR') continue;
+      const key = ledgerAccountKey(record);
+      const date = day(record.date);
+      const fields = record.fields || {};
+      if (!accounts.has(key)) accounts.set(key, {since: date, stockValues: {}, reported: new Map(), stockOnly: true, movements: []});
+      const account = accounts.get(key);
+      if (date < account.since) account.since = date;
+      if (record.type === 'EquitySummaryByReportDateInBase') {
+        const rate = rateAt(record.currency, date);
+        const value = n(fields.stock) * rate;
+        const unrealized = n(fields.changeInUnrealized) * rate;
+        if (['options', 'commodities', 'bonds', 'notes'].some(field => Math.abs(n(fields[field])) >= .005)) account.stockOnly = false;
+        if (Number.isFinite(value)) account.stockValues[date] = value;
+        if (fields.unrealizedFrom && Number.isFinite(unrealized)) account.reported.set(`${fields.unrealizedFrom}/${date}`, unrealized);
+      } else if (/^(buy|sell|openposition)$/i.test(record.type) && !fields.emptySnapshot && !cash.test(fields.assetCategory)) {
+        if (!stock.test(fields.assetCategory)) account.stockOnly = false;
+        else if (/^(buy|sell)$/i.test(record.type)) account.movements.push([date, ibkrStockTradeCash(record, date, rateAt)]);
+      } else if (/merger|corporate|spin.?off|tender|liquidat/i.test(record.type)) {
+        account.movements.push([date, NaN]);
+      }
+    }
+    for (const leg of transfers) {
+      const account = accounts.get(portfolioAccountKey(leg.record.broker, leg.account));
+      if (!account) continue;
+      const category = leg.record.fields?.assetCategory;
+      if (category && !stock.test(category)) account.stockOnly = false;
+      account.movements.push([leg.date, (leg.side === 'IN' ? -1 : 1) * leg.value]);
+    }
+    return accounts;
+  };
+
+  const ibkrStockPeriodPnl = (account, from, to) => {
+    if (!account?.stockOnly) return NaN;
+    const opening = dateAtOrBefore(account.stockValues, from);
+    const closing = dateAtOrBefore(account.stockValues, to);
+    if (!opening?.startsWith(from.slice(0, 7)) || !closing?.startsWith(to.slice(0, 7)) || closing <= opening) return NaN;
+    let pnl = account.stockValues[closing] - account.stockValues[opening];
+    for (const [date, amount] of account.movements) {
+      if (date > to || date <= opening) continue;
+      if (date <= from || date > closing) return NaN;
+      pnl += amount;
+    }
+    return pnl;
+  };
+
+  const historicalPositionPnl = (position, date, prices, rateAt) => {
+    const month = date.slice(0, 7);
+    const positionDate = day(position.date);
+    const series = prices[position.priceSeries || holdingSymbol(position)];
+    const priceDate = dateAtOrBefore(series, date);
+    const reported = position.confirmed && positionDate.startsWith(month);
+    const rate = rateAt(position.c, date);
+    if (reported && Number.isFinite(position.reportedPnl) &&
+        (position.mfPortfolioDetails || !priceDate || priceDate <= positionDate)) return position.reportedPnl * rate;
+    const price = priceDate?.startsWith(month) && priceDate >= positionDate ? n(series[priceDate]) : NaN;
+    const value = Number.isFinite(price) ? price * position.units * (position.multiplier || 1) : reported ? position.value : NaN;
+    const cost = position.broker === 'Revolut' ? position.baseCost : position.cost * rate;
+    return value * rate - cost;
+  };
+
+  const monthlyTotalPnl = (records, realizedRows, from, to) => {
+    if (!(from && to && from <= to)) return [];
+    const boundary = new Date(`${from}T00:00:00Z`);
+    if (!Number.isFinite(+boundary)) return [];
+    const positionRecord = record => /^(buy|sell|openposition)$/i.test(record.type) && !record.fields?.inventoryExcluded;
+    const ledger = fullLedger(records);
+    const scope = accountScopes.get(records)?.account;
+    const positionRecords = ledger.filter(positionRecord);
+    const transfers = positionTransfers(ledger);
+    const prices = portfolioPrices();
+    const rateAt = rateLookup(ledger);
+    const ibkr = ibkrPnlHistory(records, transfers, rateAt);
+    const firstActivity = new Map();
+    for (const record of records) {
+      if (!positionRecord(record)) continue;
+      const date = day(record.date);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      const key = ledgerAccountKey(record);
+      const first = firstActivity.get(key);
+      if (!first || date < first.date) firstActivity.set(key, {
+        date, opensWithBuy: /^buy$/i.test(record.type) && !(mfCentralOpeningUnits(record) > 0)
+      });
+    }
+    for (const leg of transfers) {
+      const key = portfolioAccountKey(leg.record.broker, leg.account);
+      if (scope && scope !== key) continue;
+      const first = firstActivity.get(key);
+      if (!first || leg.date <= first.date) firstActivity.set(key, {date: leg.date, opensWithBuy: false});
+    }
+
+    const unrealizedAt = date => {
+      const {positions} = reconstructPositions(positionRecords.filter(record => day(record.date) <= date),
+        transfers.filter(leg => leg.date <= date), rateAt);
+      const values = new Map();
+      for (const [account, first] of firstActivity) {
+        if (first.date <= date || first.opensWithBuy) values.set(account, 0);
+      }
+      for (const position of positions) {
+        const key = portfolioAccountKey(position.broker, position.account);
+        if (!values.has(key)) continue;
+        values.set(key, values.get(key) + historicalPositionPnl(position, date, prices, rateAt));
+      }
+      return values;
+    };
+
+    const realized = new Map(realizedRows.map(row => [row.year, row]));
+    const dayBefore = date => new Date(+date - 86400000).toISOString().slice(0, 10);
+    let openingDate = dayBefore(boundary);
+    let periodStart = from;
+    let opening = unrealizedAt(openingDate);
+    const missingMonths = new Set();
+    boundary.setUTCDate(1);
+    const rows = monthlyAmounts(recordMonth => {
+      while (true) {
+        boundary.setUTCMonth(boundary.getUTCMonth() + 1);
+        const monthEnd = dayBefore(boundary);
+        const closingDate = monthEnd < to ? monthEnd : to;
+        const closing = unrealizedAt(closingDate);
+        const month = monthEnd.slice(0, 7);
+        const monthIndex = Number(monthEnd.slice(5, 7)) - 1;
+        const realizedYear = realized.get(monthEnd.slice(0, 4));
+        let change = 0;
+        for (const account of new Set([...closing.keys(), ...ibkr.keys()])) {
+          const history = ibkr.get(account);
+          const value = closing.get(account);
+          const previous = opening.get(account);
+          const reported = history?.reported.get(`${periodStart}/${closingDate}`);
+          if (Number.isFinite(reported)) {
+            change += reported;
+          } else {
+            const stockPnl = ibkrStockPeriodPnl(history, openingDate, closingDate);
+            // The stock calculation already includes realized PnL, which is added separately below.
+            if (Number.isFinite(stockPnl)) change += stockPnl - (realizedYear?.accounts?.[monthIndex]?.get(account) ?? 0);
+            else if (Number.isFinite(previous) && Number.isFinite(value)) change += value - previous;
+            else if (closingDate >= (firstActivity.get(account)?.date || history?.since)) missingMonths.add(month);
+          }
+        }
+        const realizedPnl = realizedYear?.amounts[monthIndex] ?? 0;
+        recordMonth(monthEnd, change + realizedPnl);
+        if (monthEnd >= to) break;
+        opening = closing;
+        openingDate = monthEnd;
+        periodStart = boundary.toISOString().slice(0, 10);
+      }
+    });
+    return rows.map(row => ({...row, missingUnrealized: row.amounts.map((_, month) =>
+      missingMonths.has(`${row.year}-${String(month + 1).padStart(2, '0')}`))}));
   };
 
   const positionTransfers = records => reportedTransfers(fullLedger(records)).flatMap(pair => pair.flatMap(leg => {
@@ -476,6 +661,40 @@
     return {cumulative, annualized: NaN};
   };
 
+  const monthlyReturnRows = ({dates, portfolio, pr, fundedPeriods, segmentStarts}, flows, method) => {
+    const months = new Map();
+    const years = new Map();
+    const calendarMonth = date => Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7)) - 1;
+    const addObservation = (periods, key, index, earliestOpeningMonth) => {
+      const span = periods.get(key);
+      if (span) {
+        span.end = index;
+      } else {
+        // After a gap, use the first available value within the period as its opening.
+        const start = calendarMonth(dates[index - 1]) >= earliestOpeningMonth ? index - 1 : index;
+        periods.set(key, {start, end: index});
+      }
+    };
+    for (let index = 1; index < dates.length; index++) {
+      const date = dates[index];
+      const year = date.slice(0, 4);
+      addObservation(months, date.slice(0, 7), index, calendarMonth(date) - 1);
+      addObservation(years, year, index, Number(year) * 12 - 1);
+    }
+    const periodReturn = span => {
+      if (!span) return NaN;
+      const {start, end} = span;
+      if (!fundedPeriods.slice(start, end).some(Boolean) || segmentStarts.slice(start + 1, end + 1).some(Boolean)) return NaN;
+      return method === 'mwr' ? moneyWeighted(dates[start], portfolio[start], dates[end], portfolio[end], flows).cumulative
+        : compound(pr.slice(start, end));
+    };
+    return [...years.keys()].reverse().map(year => ({
+      year,
+      rates: Array.from({length: 12}, (_, month) => periodReturn(months.get(`${year}-${String(month + 1).padStart(2, '0')}`))),
+      yearRate: periodReturn(years.get(year))
+    }));
+  };
+
   const benchmarkWithFlows = (startDate, startValue, endDate, flows, closes) => {
     if (!(startValue >= 0) || !(endDate > startDate) || !closes) return NaN;
     const openingPrice = valueAtOrBefore(closes, startDate);
@@ -515,7 +734,8 @@
   };
 
   window.portfolioFlowTools = {analyze, positionTransfers, performanceForNav, rateLookup, drawdownSeries,
-    returnRiskMetrics, moneyWeighted, benchmarkWithFlows, lastMeasuredSpan, monthlyNetCashFlows, monthlyRealizedPnl};
+    returnRiskMetrics, moneyWeighted, benchmarkWithFlows, lastMeasuredSpan, monthlyNetCashFlows, monthlyRealizedPnl, monthlyTotalPnl,
+    monthlyReturnRows};
 
   const previousModel = analyticsModel;
   analyticsModel = range => {
