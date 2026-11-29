@@ -72,6 +72,24 @@ assert(Math.abs((endingNav - outflow) / initialNav - 1) < 1e-12);
 assert(Math.abs((endingNav - 10 - outflow) / initialNav - 1 + 10 / initialNav) < 1e-12);
 assert.equal(net([oldPosition, legacyOutbound, {...legacyOutbound, fields: {...legacyOutbound.fields, accountLabel: 'A'}}]), -2984.54);
 
+const {monthlyNetCashFlows} = context.window.portfolioFlowTools;
+const januaryDeposit = {...row('A', '2026-01-04', 'Deposit', '', {}), symbol: '', amount: 500};
+const marchWithdrawal = {...row('A', '2026-03-20', 'Withdrawal', '', {}), symbol: '', amount: -100};
+const monthlyLedger = [januaryDeposit, marchWithdrawal, ...cash];
+const [combinedFlows] = monthlyNetCashFlows(monthlyLedger, analyze(monthlyLedger));
+assert.equal(combinedFlows.year, '2026');
+assert.equal(combinedFlows.amounts[0], 500);
+assert.equal(combinedFlows.amounts[1], undefined);
+assert.equal(combinedFlows.amounts[2], -100);
+assert.equal(combinedFlows.yearTotal, 400);
+const [scopedFlows] = monthlyNetCashFlows(context.recordsForAccount(monthlyLedger, 'IBKR|B'), analyze(monthlyLedger, {account: 'IBKR|B'}));
+assert.equal(scopedFlows.amounts[0], 500);
+assert.equal(scopedFlows.yearTotal, 500);
+const [unknownFlows] = monthlyNetCashFlows(monthlyLedger, {externalFlows: [], unresolvedDates: ['2026-03-25']});
+assert.equal(unknownFlows.amounts[0], 0);
+assert(Number.isNaN(unknownFlows.amounts[2]));
+assert(Number.isNaN(unknownFlows.yearTotal));
+
 const legacyNoMark = {...legacyOutbound, fields: {...legacyOutbound.fields, positionAmountInBase: ''}};
 assert.equal(analyze([oldPosition, legacyNoMark], {account: 'IBKR|A'}).unresolvedDates[0], '2026-01-15');
 const pricedTransfer = {...legacyNoMark, fields: {...legacyNoMark.fields, transferPrice: '298.454'}};

@@ -252,6 +252,25 @@
     return {twrFlows: external, externalFlows: external, internalTransferLegs, unresolvedTransfers: unresolved.length, unresolvedDates: unresolved};
   };
 
+  const monthlyNetCashFlows = (records, analysis) => {
+    const months = new Map();
+    const recordMonth = (date, amount) => {
+      const month = date.slice(0, 7);
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
+      months.set(month, (months.get(month) ?? 0) + amount);
+    };
+    records.forEach(record => {
+      if (!record.fields?.periodBoundary) recordMonth(day(record.date), 0);
+    });
+    analysis.externalFlows.forEach(flow => recordMonth(flow.date, flow.amount));
+    analysis.unresolvedDates.forEach(date => recordMonth(date, NaN));
+    const years = [...new Set([...months.keys()].map(month => month.slice(0, 4)))].sort().reverse();
+    return years.map(year => {
+      const amounts = Array.from({length: 12}, (_, month) => months.get(`${year}-${String(month + 1).padStart(2, '0')}`));
+      return {year, amounts, yearTotal: sum(amounts.filter(amount => amount !== undefined))};
+    });
+  };
+
   const positionTransfers = records => reportedTransfers(fullLedger(records)).flatMap(pair => pair.flatMap(leg => {
     if (leg.cash || !leg.inLedger || !(leg.quantity > 0) || !holdingSymbol(leg.record)) return [];
     return [{...leg, quantity: (leg.side === 'OUT' ? -1 : 1) * leg.quantity}];
@@ -449,7 +468,7 @@
   };
 
   window.portfolioFlowTools = {analyze, positionTransfers, performanceForNav, rateLookup, drawdownSeries,
-    returnRiskMetrics, moneyWeighted, benchmarkWithFlows, lastMeasuredSpan};
+    returnRiskMetrics, moneyWeighted, benchmarkWithFlows, lastMeasuredSpan, monthlyNetCashFlows};
 
   const previousModel = analyticsModel;
   analyticsModel = range => {
