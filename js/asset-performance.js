@@ -20,8 +20,7 @@
   let selectedView = 'detailed';
   let returnMode = 'absolute';
   let positionScope = 'all';
-  let detailSortKey = 'return';
-  let detailSortDirection = 'desc';
+  const detailSort = {key: 'return', direction: 'desc'};
 
 
   const formatPercent = value => Number.isFinite(value) ? `${value >= 0 ? '+' : ''}${(value * 100).toFixed(2)}%` : '—';
@@ -139,35 +138,9 @@
       {key: 'value', label: 'Value (EUR)', value: row => row.value},
       {key: 'return', label: returnHeading, value: row => returnMode === 'absolute' ? row.pnl : row.percent}
     ];
-    const activeColumn = columns.find(column => column.key === detailSortKey) || columns.at(-1);
-    const sortedRows = rows.slice().sort((a, b) => {
-      const aValue = activeColumn.value(a);
-      const bValue = activeColumn.value(b);
-      const aMissing = activeColumn.text ? !String(aValue || '').trim() : !Number.isFinite(aValue);
-      const bMissing = activeColumn.text ? !String(bValue || '').trim() : !Number.isFinite(bValue);
-      if (aMissing !== bMissing) return aMissing ? 1 : -1;
-      let result = activeColumn.text
-        ? String(aValue).localeCompare(String(bValue), undefined, {numeric: true, sensitivity: 'base'})
-        : aValue - bValue;
-      if (!result) result = a.asset.localeCompare(b.asset, undefined, {numeric: true, sensitivity: 'base'});
-      return detailSortDirection === 'desc' ? -result : result;
-    });
+    const sortedRows = sortTableRows(rows, columns, detailSort, (left, right) => tableTextOrder.compare(left.asset, right.asset));
     wrapper.innerHTML = `<div class="asset-report-head"><div><h2>Asset P&amp;L report</h2><p>Select any column heading to sort the report.</p></div><span>${rows.length} assets</span></div>${table(columns.map(column => column.label), sortedRows.map(row => [row.asset, row.status === 'open' ? 'Open' : 'Closed', row.accounts, euro(row.cost), euro(row.value), returnValue(row)]))}`;
-    wrapper.querySelectorAll('thead th').forEach((heading, index) => {
-      const column = columns[index];
-      const active = column.key === detailSortKey;
-      heading.setAttribute('aria-sort', active ? (detailSortDirection === 'asc' ? 'ascending' : 'descending') : 'none');
-      heading.innerHTML = `<button type="button" class="asset-sort-button" data-asset-sort="${column.key}" aria-label="Sort by ${esc(column.label)}${active ? `, currently ${detailSortDirection === 'asc' ? 'ascending' : 'descending'}` : ''}"><span>${esc(column.label)}</span><i aria-hidden="true">${active ? (detailSortDirection === 'asc' ? '↑' : '↓') : '↕'}</i></button>`;
-    });
-    wrapper.querySelectorAll('[data-asset-sort]').forEach(button => button.addEventListener('click', () => {
-      const key = button.dataset.assetSort;
-      if (detailSortKey === key) detailSortDirection = detailSortDirection === 'asc' ? 'desc' : 'asc';
-      else {
-        detailSortKey = key;
-        detailSortDirection = ['asset', 'status'].includes(key) ? 'asc' : 'desc';
-      }
-      renderAssetPerformance();
-    }));
+    bindTableSorting(wrapper.querySelector('table'), columns, detailSort, renderAssetPerformance);
     wrapper.querySelectorAll('tbody tr').forEach((row, index) => {
       if (Number.isFinite(sortedRows[index].pnl)) row.classList.add(sortedRows[index].pnl < 0 ? 'asset-loss-row' : 'asset-gain-row');
     });
@@ -236,7 +209,8 @@
     const reconciliation = document.createElement('p');
     reconciliation.className = 'asset-return-note';
     reconciliation.textContent = 'Asset P&L is security-attributed. Folio total return is NAV-based and also includes dividends, interest, cash and FX changes, taxes, and costs that are not assigned to an asset; the totals can therefore differ.';
-    section.append(hero, controls, reconciliation, heatmap(rows), detailedReport(rows));
+    const detailed = detailedReport(rows);
+    section.append(hero, controls, reconciliation, heatmap(rows), detailed);
     controls.querySelectorAll('button').forEach(button => button.addEventListener('click', () => {
       if (button.dataset.assetViewButton) {
         selectedView = button.dataset.assetViewButton;
@@ -245,12 +219,13 @@
       }
       if (button.dataset.assetReturnButton) {
         returnMode = button.dataset.assetReturnButton;
-        if (detailSortKey === 'return') detailSortDirection = 'desc';
+        if (detailSort.key === 'return') detailSort.direction = 'desc';
       }
       if (button.dataset.assetPositionButton) positionScope = button.dataset.assetPositionButton;
       renderAssetPerformance();
     }));
     applyView();
+    return detailed.querySelector('table');
   };
 
   const openAssetPerformance = () => {

@@ -4,6 +4,12 @@
   let selectedView = 'detailed';
   const previousRenderDividends = renderDividends;
   const months = Array.from({length: 12}, (_, index) => new Date(2020, index, 1).toLocaleString('en', {month: 'short'}));
+  const heatmapSorts = new Map();
+  const heatmapColumns = [
+    {key: 'year', label: 'Year', value: row => Number(row.year)},
+    ...months.map((label, index) => ({key: `month-${index}`, label, value: row => row.amounts[index]})),
+    {key: 'total', label: 'Total', value: row => row.total}
+  ];
 
   const amountLabel = value => Number.isFinite(value)
     ? value.toLocaleString('en-IE', {minimumFractionDigits: 2, maximumFractionDigits: 2})
@@ -74,12 +80,12 @@
       scroll.className = 'dividend-heatmap-scroll';
       const table = document.createElement('table');
       table.className = 'dividend-heatmap';
-      table.innerHTML = `<thead><tr><th>Year</th>${months.map(month => `<th>${month}</th>`).join('')}<th>Total</th></tr></thead>`;
+      table.innerHTML = `<thead><tr>${heatmapColumns.map(column => `<th>${esc(column.label)}</th>`).join('')}</tr></thead>`;
       const body = document.createElement('tbody');
       if (!years.length) {
         body.innerHTML = '<tr><td class="dividend-heatmap-empty" colspan="14">No recognizable dividend dates in these imported records.</td></tr>';
       }
-      years.forEach(year => {
+      const yearRows = years.map(year => {
         const row = document.createElement('tr');
         const yearValues = months.map((_, index) => values.get(`${year}-${String(index + 1).padStart(2, '0')}`));
         const total = yearValues.filter(Number.isFinite).reduce((sum, value) => sum + value, 0);
@@ -88,9 +94,16 @@
           const strength = maximum ? Math.min(.88, .1 + Math.abs(value) / maximum * .78) : .1;
           return `<td style="--heat:${strength};--cell-color:${strength > .58 ? '#fff' : '#173b38'}" title="${esc(`${year}: ${amountLabel(value)} ${currency}`)}">${amountLabel(value)}</td>`;
         }).join('')}<td class="year-total">${amountLabel(total)}</td>`;
-        body.append(row);
+        return {year, amounts: yearValues, total, element: row};
       });
+      if (!heatmapSorts.has(currency)) heatmapSorts.set(currency, {key: 'year', direction: 'desc'});
+      const sort = heatmapSorts.get(currency);
+      const sortYears = () => {
+        for (const row of sortTableRows(yearRows, heatmapColumns, sort)) body.append(row.element);
+      };
+      sortYears();
       table.append(body);
+      bindTableSorting(table, heatmapColumns, sort, sortYears);
       scroll.append(table);
 
       const legend = document.createElement('div');

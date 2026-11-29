@@ -39,11 +39,6 @@
   font-weight: 700;
 }
 
-#monthlyNetCashFlow .panel-head h2 {
-  margin: 0;
-  font-size: 18px;
-}
-
 @media (max-width: 850px) {
   #metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));

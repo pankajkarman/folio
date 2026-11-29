@@ -2,7 +2,6 @@
   const periods = document.getElementById('overviewChartPeriods');
   const target = document.getElementById('overviewPerformanceChart');
   let range = 'all';
-  periods.innerHTML = portfolioPeriodButtons('overview', range);
 
   const navSeries = records => {
     const nav = accountNavSeries(reconstruct(records), records);
@@ -13,10 +12,11 @@
     const records = portfolioRecords();
     const nav = navSeries(records);
     const history = Object.keys(nav).sort();
-    const firstDate = performanceCutoff(history.at(-1), range);
-    const dates = history.filter(date => date >= firstDate);
+    const {start, end} = performanceDateBounds(history.at(-1), range);
+    const dates = history.filter(date => date >= start && date <= end);
     if (!dates.length) {
-      target.textContent = 'Import dated NAV to display portfolio performance.';
+      target.textContent = history.length ? 'No NAV observations in the selected period.'
+        : 'Import dated NAV to display portfolio performance.';
       return;
     }
 
@@ -49,12 +49,9 @@
     renderContributionCurve();
   };
 
-  periods.addEventListener('click', event => {
-    const button = event.target.closest('[data-overview-range]');
-    if (!button || button.dataset.overviewRange === range) return;
-    range = button.dataset.overviewRange;
-    periods.querySelectorAll('button').forEach(option => option.setAttribute('aria-pressed', String(option === button)));
+  periods.append(createPeriodSelector('overviewCustomDates', 'Portfolio chart time period', 'periods', selection => {
+    range = selection;
     withPortfolioRender(renderContributionCurve);
-  });
+  }));
   renderContributionCurve();
 })();

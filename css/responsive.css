@@ -8,6 +8,8 @@ main,main>*,.grid>*,.charts>*,.card,.report-section,.panel{min-width:0}
 .transaction-select-filters label{font-size:11px;font-weight:700;color:#617480;text-transform:uppercase;letter-spacing:.08em}
 .transaction-select-filters select{margin:5px 0 0;background:#fff;color:#263f4c;text-transform:none;letter-spacing:normal}
 .transaction-type-filter [data-transaction-type][aria-pressed="true"]{border-color:#087c62;background:#087c62;color:#fff}
+#activity :is(th,td):is(:nth-child(4),:nth-child(8)){text-align:left}
+.panel-head .monthly-euro-title{margin:0;font-size:clamp(1rem,.9rem + .45vw,1.25rem);line-height:1.25;text-wrap:balance}
 
 @media(max-width:850px){
   aside{padding-top:max(12px,env(safe-area-inset-top));padding-right:max(12px,env(safe-area-inset-right));padding-left:max(12px,env(safe-area-inset-left));box-shadow:0 5px 18px #0a222d24}

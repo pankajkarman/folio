@@ -122,12 +122,12 @@
       const date = day(record.date);
       return date > latest ? date : latest;
     }, '');
-    const endDate = dates.at(-1) || lastRecord;
-    const startDate = dates[0] || performanceCutoff(endDate, range);
+    const {start, end} = typeof range === 'string' && dates.length
+      ? {start: dates[0], end: dates.at(-1)} : performanceDateBounds(lastRecord, range);
     const startValue = values[0];
     const endValue = values.at(-1);
     const hasOpening = Number.isFinite(startValue);
-    const inPeriod = date => date >= startDate && date <= endDate;
+    const inPeriod = date => date >= start && date <= end;
     const capitalFlows = hasOpening ? flows : [
       ...analytics.flowAnalysis.externalFlows,
       ...analytics.flowAnalysis.unresolvedDates.map(date => ({date, amount: NaN}))
@@ -135,7 +135,7 @@
     const netFlows = sum(capitalFlows.map(flow => flow.amount));
     const investment = hasOpening ? startValue + netFlows : capitalFlows.length ? netFlows : NaN;
     const navReturn = hasOpening && Number.isFinite(endValue) && dates.length > 1 ? endValue - startValue - netFlows : NaN;
-    const useRealized = realized && (analytics.estimatedNav || dates.length < 2 || !hasOpening || !Number.isFinite(endValue));
+    const useRealized = realized?.rows.length && (analytics.estimatedNav || dates.length < 2 || !hasOpening || !Number.isFinite(endValue));
     const absoluteReturn = useRealized ? realized.total : navReturn;
     const returnLabel = useRealized ? 'Realized total returns' : analytics.estimatedNav ? 'Estimated NAV return' : 'NAV total returns';
     const returnNote = useRealized ? 'Recorded sales and redemptions from MF, eToro and Revolut' : analytics.estimatedNav
@@ -165,12 +165,14 @@
   const recordedRevolutReturn = (analytics, range) => {
     const records = recordsForAccount(imported, analytics.accountScope || 'all');
     const revolut = records.filter(record => record.broker === 'Revolut');
-    const end = revolut.reduce((latest, record) => {
+    const lastRecord = revolut.reduce((latest, record) => {
       const date = day(record.date);
       return date > latest ? date : latest;
     }, '');
-    if (!end) return null;
-    const start = performanceCutoff(end, range);
+    if (!lastRecord) return null;
+    const {start, end} = performanceDateBounds(lastRecord, range);
+    if (typeof range !== 'string' && (start === end || (!analytics.dates.length &&
+      !revolut.some(record => day(record.date) >= start && day(record.date) <= end)))) return null;
     const rateAt = window.portfolioFlowTools.rateLookup(fullLedger(records));
     return {...revolutTradeReturn(revolut, prices, rateAt, start, end), end};
   };
@@ -178,11 +180,11 @@
   const realizedPerformance = (analytics, range) => {
     const records = recordsForAccount(imported, analytics.accountScope || 'all');
     if (!records.some(record => ['Revolut', 'eToro', mfCentralBroker].includes(record.broker))) return null;
-    const end = records.reduce((latest, record) => {
+    const lastRecord = records.reduce((latest, record) => {
       const date = day(record.date);
       return !record.fields?.periodBoundary && /^\d{4}-\d{2}-\d{2}$/.test(date) && date > latest ? date : latest;
     }, analytics.dates.at(-1) || '');
-    const start = performanceCutoff(end, range);
+    const {start, end} = performanceDateBounds(lastRecord, range);
     const rows = window.portfolioFlowTools.monthlyRealizedPnl(records, reconstruct(records), start, end);
     return {rows, total: sum(rows.map(row => row.yearTotal))};
   };
@@ -194,7 +196,7 @@
     section.className = 'report-section';
     section.id = 'monthlyRealizedPnl';
     section.innerHTML = `<article class="card exact-panel">
-      <header class="panel-head"><h3>Monthly realized PnL (EUR)</h3>
+      <header class="panel-head"><h3 class="monthly-euro-title">Monthly realized PnL (EUR)</h3>
       <p>Gains and losses on recorded sales and redemptions from MF, Revolut and EToro. Uses broker-reported results or matched purchase costs.</p></header>
       ${rows.length ? `${monthlyEuroHeatmap('Monthly realized PnL in euros', 'monthly-realized-pnl-table', rows)}
         <p class="unit-note">*Year totals cover the selected period. Months without recorded gains or losses and sales with missing cost or FX count as zero.</p>`

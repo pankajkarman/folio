@@ -295,7 +295,7 @@
   margin: 0 22px 22px;
 }
 
-.asset-performance-detail thead th {
+th.sortable-heading {
   padding: 0;
 }
 
@@ -321,20 +321,22 @@
   color: #173b47;
 }
 
+.asset-sort-button:focus-visible {
+  outline-offset: -3px;
+}
+
 .asset-sort-button i {
   color: #8a9ba4;
   font-style: normal;
   font-size: 14px;
 }
 
-.asset-performance-detail th[aria-sort="ascending"] .asset-sort-button,
-.asset-performance-detail th[aria-sort="descending"] .asset-sort-button {
+.sortable-heading[aria-sort] .asset-sort-button {
   background: #e5f3ee;
   color: #087c62;
 }
 
-.asset-performance-detail th[aria-sort="ascending"] .asset-sort-button i,
-.asset-performance-detail th[aria-sort="descending"] .asset-sort-button i {
+.sortable-heading[aria-sort] .asset-sort-button i {
   color: #087c62;
 }
 

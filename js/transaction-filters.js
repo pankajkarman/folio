@@ -17,20 +17,6 @@
     return typeMatches && currencyMatches && brokerMatches;
   });
 
-  const baseRenderTransactionBatch = renderTransactionBatch;
-  renderTransactionBatch = reset => {
-    baseRenderTransactionBatch(reset);
-    const table = document.querySelector('#activity table');
-    const dateHeader = table?.querySelector('thead th:first-child');
-    if (dateHeader) dateHeader.textContent = 'Date & time';
-    table?.querySelectorAll('tbody tr').forEach(row => {
-      const cell = row.cells[0];
-      if (cell && typeof formatTransactionDate === 'function') {
-        cell.textContent = formatTransactionDate(cell.textContent);
-      }
-    });
-  };
-
   const group = document.createElement('div');
   group.className = 'transaction-detail-filters';
   group.innerHTML = `
@@ -83,7 +69,7 @@
   };
 
   const refreshOptions = () => {
-    const records = baseTransactionRecords();
+    const records = scopedTransactionRecords();
     renderTypeButtons(records);
     const currencies = [...new Set(records.map(record => String(record.currency || '—')))].sort();
     const brokers = [...new Set(records.map(record => String(record.broker || '—')))].sort();

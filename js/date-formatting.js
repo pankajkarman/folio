@@ -10,9 +10,10 @@
   };
 
   const formatTable = table => {
-    const headers = [...table.querySelectorAll('thead th')];
+    const headers = [...table.querySelectorAll('thead th')].map(header =>
+      (header.querySelector('.asset-sort-button span') || header).textContent.trim());
     const dateColumns = headers
-      .map((header, index) => dateHeaderPattern.test(header.textContent.trim()) ? index : -1)
+      .map((header, index) => dateHeaderPattern.test(header) ? index : -1)
       .filter(index => index >= 0);
 
     if (dateColumns.length) {
@@ -26,7 +27,7 @@
       });
     }
 
-    const sourceIndex = headers.findIndex(header => /^(source|details)$/i.test(header.textContent.trim()));
+    const sourceIndex = headers.findIndex(header => /^(source|details)$/i.test(header));
     if (sourceIndex >= 0) {
       table.querySelectorAll('tbody tr').forEach(row => {
         const cell = row.cells[sourceIndex];
