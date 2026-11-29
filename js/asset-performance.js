@@ -35,7 +35,7 @@
       const {base, baseCost, basePnl} = valuePosition(position, rates);
       const key = position.symbol.toUpperCase();
       const item = grouped.get(key) || {asset: position.symbol, accounts: new Set(), value: 0, cost: 0, pnl: 0};
-      item.accounts.add(position.broker + '|' + position.account);
+      item.accounts.add(portfolioAccountKey(position.broker, position.account));
       item.value += base;
       item.cost += baseCost;
       item.pnl += basePnl;
@@ -63,7 +63,7 @@
       if (!grouped.has(assetKey)) grouped.set(assetKey, {asset, accounts: new Set(), units: 0, cost: 0, pnl: 0,
         buys: 0, closes: 0, valuedTrades: 0, valuedCloses: 0, closedCost: 0, closedPnl: 0});
       const item = grouped.get(assetKey);
-      item.accounts.add(`${record.broker || 'Unknown'} · ${record.fields?.accountLabel || record.fields?.statementSlot || 'Default'}`);
+      item.accounts.add(ledgerAccountKey(record));
       item.units += (buy ? 1 : -1) * quantity;
       if (buy) item.buys += 1;
       const closes = sell || /^C(?:$|[;,])/i.test(fields.openCloseIndicator || '');
@@ -71,7 +71,8 @@
       const direct = n(fields.fxRateToBase);
       const baseRate = rateAt(fields.baseCurrency || 'EUR', day(record.date));
       const rate = record.currency === 'EUR' ? 1 : direct > 0 && baseRate > 0 ? direct * baseRate : rateAt(record.currency, day(record.date));
-      if (!(rate > 0)) return;
+      const reportedEurPnl = n(fields.fifoPnlRealizedInBase);
+      if (!(rate > 0) && !Number.isFinite(reportedEurPnl)) return;
       let cash = n(fields.netCash || record.amount || fields.proceeds);
       if (!Number.isFinite(cash)) {
         const price = n(fields.tradePrice);
@@ -79,7 +80,7 @@
         const fee = !fields.ibCommissionCurrency || fields.ibCommissionCurrency === record.currency ? Math.abs(n(record.fee)) || 0 : 0;
         if (quantity > 0 && price >= 0) cash = quantity * price * multiplier + (buy ? fee : -fee);
       }
-      if (Number.isFinite(cash)) {
+      if (Number.isFinite(cash) && rate > 0) {
         cash = Math.abs(cash);
         item.valuedTrades += 1;
         item.pnl += (buy ? -1 : 1) * cash * rate;
@@ -92,7 +93,8 @@
         if (!Number.isFinite(cost) && Number.isFinite(brokerPnl)) cost = cash + (buy ? brokerPnl : -brokerPnl);
         const pnl = Number.isFinite(brokerPnl) ? brokerPnl : (cash - cost) * (buy ? -1 : 1);
         const baseCost = record.broker === 'Revolut' ? saleBasisInBase.get(record) : cost * rate;
-        const basePnl = record.broker === 'Revolut' ? cash * rate - baseCost : pnl * rate;
+        const basePnl = Number.isFinite(reportedEurPnl) ? reportedEurPnl
+          : record.broker === 'Revolut' ? cash * rate - baseCost : pnl * rate;
         if (!Number.isFinite(basePnl)) return;
         item.valuedCloses += 1;
         item.closedCost += baseCost >= 0 ? baseCost : NaN;

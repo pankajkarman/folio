@@ -155,17 +155,24 @@
 </div>
 <span class="local-badge">Stored locally</span>
 </div>
-<p class="import-lead">IBKR CSV/XML, eToro Excel or CSV, or Revolut investment transactions CSV. Select multiple statements to combine years.</p>
+<p class="import-lead">IBKR CSV/XML, eToro Excel or CSV, Revolut CSV, or MFCentral CAS Excel. Select multiple statements to combine years.</p>
 <div class="import-fields">
 <label>Broker <select id="broker">
 <option>IBKR</option>
 <option>eToro</option>
 <option>Revolut</option>
+<option>MFCentral</option>
 </select>
 </label>
+<div class="statement-file-fields">
 <label>Statement file <input id="statementFile" type="file" accept=".csv,.xml,.xls,.xlsx,text/csv,application/xml,text/xml,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
 </label>
+<label id="mfImportRateField" hidden>INR per €1
+<input id="mfImportRate" type="number" value="101.6860" min="0.000001" step="any" required inputmode="decimal">
+</label>
 </div>
+</div>
+<p class="muted" id="mfImportRateNote" hidden>MFCentral uses this rate for current values and as a fallback when dated FX is unavailable.</p>
 <p id="importStatus" role="status">Choose a statement to preview.</p>
 <button class="primary" id="commitImport" disabled>Save imported records</button>
 <details class="import-preview">
@@ -235,6 +242,7 @@
 <script src="js/statement-workbook.js"></script>
 <script src="js/etoro-statement.js"></script>
 <script src="js/revolut-statement.js"></script>
+<script src="js/mfcentral-statement.js"></script>
 <script src="js/app.js">
 </script>
 <script src="js/portfolio-flows.js">

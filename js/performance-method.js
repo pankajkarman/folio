@@ -112,7 +112,7 @@
     return {amount, currency: record.fields?.ibCommissionCurrency || record.currency};
   };
 
-  const addAbsoluteValueCards = (top, analytics, flows, range, tradeReturn) => {
+  const addAbsoluteValueCards = (top, analytics, flows, range, realized) => {
     if (!top) return;
     top.querySelector('.absolute-value-cards')?.remove();
     const dates = analytics.dates || [];
@@ -135,10 +135,10 @@
     const netFlows = sum(capitalFlows.map(flow => flow.amount));
     const investment = hasOpening ? startValue + netFlows : capitalFlows.length ? netFlows : NaN;
     const navReturn = hasOpening && Number.isFinite(endValue) && dates.length > 1 ? endValue - startValue - netFlows : NaN;
-    const showTradePnl = !Number.isFinite(navReturn) && Number.isFinite(tradeReturn?.pnl);
-    const absoluteReturn = showTradePnl ? tradeReturn.pnl : navReturn;
-    const returnLabel = showTradePnl ? 'Revolut trade PnL' : analytics.estimatedNav ? 'Estimated NAV return' : 'NAV total returns';
-    const returnNote = showTradePnl ? 'Recorded trades, income and fees' : analytics.estimatedNav
+    const useRealized = realized && (analytics.estimatedNav || dates.length < 2 || !hasOpening || !Number.isFinite(endValue));
+    const absoluteReturn = useRealized ? realized.total : navReturn;
+    const returnLabel = useRealized ? 'Realized total returns' : analytics.estimatedNav ? 'Estimated NAV return' : 'NAV total returns';
+    const returnNote = useRealized ? 'Recorded sales and redemptions from MF, eToro and Revolut' : analytics.estimatedNav
       ? 'Based on available prices and transaction cash' : 'Includes income, cash, FX, taxes and costs';
     const rateAt = window.portfolioFlowTools.rateLookup(fullLedger(records));
     const feeSummary = records.reduce((summary, record) => {
@@ -175,6 +175,34 @@
     return {...revolutTradeReturn(revolut, prices, rateAt, start, end), end};
   };
 
+  const realizedPerformance = (analytics, range) => {
+    const records = recordsForAccount(imported, analytics.accountScope || 'all');
+    if (!records.some(record => ['Revolut', 'eToro', mfCentralBroker].includes(record.broker))) return null;
+    const end = records.reduce((latest, record) => {
+      const date = day(record.date);
+      return !record.fields?.periodBoundary && /^\d{4}-\d{2}-\d{2}$/.test(date) && date > latest ? date : latest;
+    }, analytics.dates.at(-1) || '');
+    const start = performanceCutoff(end, range);
+    const rows = window.portfolioFlowTools.monthlyRealizedPnl(records, reconstruct(records), start, end);
+    return {rows, total: sum(rows.map(row => row.yearTotal))};
+  };
+
+  const renderRealizedPnl = (anchor, realized) => {
+    if (!anchor || !realized) return;
+    const {rows} = realized;
+    const section = document.createElement('section');
+    section.className = 'report-section';
+    section.id = 'monthlyRealizedPnl';
+    section.innerHTML = `<article class="card exact-panel">
+      <header class="panel-head"><h3>Monthly realized PnL (EUR)</h3>
+      <p>Gains and losses on recorded sales and redemptions from MF, Revolut and EToro. Uses broker-reported results or matched purchase costs.</p></header>
+      ${rows.length ? `${monthlyEuroHeatmap('Monthly realized PnL in euros', 'monthly-realized-pnl-table', rows)}
+        <p class="unit-note">*Year totals cover the selected period. Months without recorded gains or losses and sales with missing cost or FX count as zero.</p>`
+        : '<p class="unit-note">No dated records in the selected period.</p>'}
+    </article>`;
+    anchor.after(section);
+  };
+
 
   const addMethodSelector = () => {
     const performanceSection = [...document.querySelectorAll('#analytics .report-section')]
@@ -209,8 +237,9 @@
       ? window.portfolioFlowTools.lastMeasuredSpan(performance, analytics.segmentStarts, analytics.fundedPeriods, restart - 1) : null;
     const measuredDates = narrowed ? `${reportDate(analytics.dates[start])} to ${reportDate(analytics.dates[end])}` : '';
     const total = totalReturn(linkedPerformance, fundedPeriods);
-    const tradeReturn = total === '—' || !Number.isFinite(analytics.pnl) ? recordedRevolutReturn(analytics, range) : null;
+    const tradeReturn = total === '—' ? recordedRevolutReturn(analytics, range) : null;
     const useTradeReturn = total === '—' && Number.isFinite(tradeReturn?.ratio);
+    const realized = realizedPerformance(analytics, range);
     const shownTotal = useTradeReturn ? pct(tradeReturn.ratio) : total;
     const monthlyReturns = returnMethod === 'twr' ? analytics.pr : mwr.monthlyReturns;
     const methodLabel = returnMethod.toUpperCase();
@@ -225,8 +254,8 @@
         ? `${flowCount} recognized external cash ${flowCount === 1 ? 'flow' : 'flows'} · XIRR`
         : 'External flows neutralized between valuation dates';
       if (analytics.estimatedNav) methodStatus.textContent += ' Estimated NAV carries forward the last available marks and assumes zero opening cash. Volatility and risk ratios require dated NAV history.';
-      if (Number.isFinite(tradeReturn?.pnl)) {
-        methodStatus.textContent += ` The Revolut trade figures through ${reportDate(tradeReturn.end)} use available prices. Trade return divides PnL by opening holdings value plus purchases.${tradeReturn.partial ? ' Positions with missing data are excluded.' : ''}`;
+      if (useTradeReturn) {
+        methodStatus.textContent += ` The Revolut trade return through ${reportDate(tradeReturn.end)} uses available prices. Trade return divides PnL by opening holdings value plus purchases.${tradeReturn.partial ? ' Positions with missing data are excluded.' : ''}`;
       }
     }
 
@@ -268,7 +297,7 @@
     });
     const relativeMetrics = top?.querySelector('.relative-metrics');
     if (relativeMetrics) relativeMetrics.hidden = returnMethod === 'mwr' || analytics.estimatedNav;
-    addAbsoluteValueCards(top, analytics, flows, range, tradeReturn);
+    addAbsoluteValueCards(top, analytics, flows, range, realized);
 
     const strategy = find('Strategy comparison')?.querySelector('.report-panel');
     if (strategy) strategy.innerHTML = table(['Strategy','Total return','Annualized return','Volatility (TWR)','Sharpe (TWR)','Sortino (TWR)','Maximum drawdown (TWR)','Wealth multiple'],[[`Portfolio · ${methodLabel}`,total,...metrics],['^GSPC',totalReturn(analytics.bv),...comparisonMetrics(analytics.bv,analytics.common)]]);
@@ -279,6 +308,7 @@
       ? 'Percentages use time-weighted returns.'
       : 'Percentages use money-weighted returns.';
     if (monthlyPanel) monthlyPanel.innerHTML = exactMonthlyReturns({...analytics, pr: monthlyReturns}, monthlyMethod);
+    renderRealizedPnl(monthly || top, realized);
 
     const terminal = find('Portfolio chart');
     const frames = terminal?.querySelectorAll('.exact-terminal .plot-frame');

@@ -10,7 +10,7 @@ const context = vm.createContext({
   n: value => value == null || value === '' ? NaN : Number(value),
   sum: values => values.reduce((a, b) => a + b, 0)
 });
-for (const file of ['position-ledger.js', 'revolut-statement.js', 'etoro-statement.js', 'portfolio-flows.js']) {
+for (const file of ['position-ledger.js', 'revolut-statement.js', 'etoro-statement.js', 'mfcentral-statement.js', 'portfolio-flows.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../js', file), 'utf8'), context);
 }
 const {analyze, positionTransfers, performanceForNav} = context.window.portfolioFlowTools;
@@ -386,4 +386,283 @@ const movement = context.normalizeEtoroSheets([[etoroActivity[1],
 assert.deepEqual(Array.from(movement.slice(0, 4), record => [record.type, record.amount]),
   [['Deposit', 100], ['Withdrawal', -50], ['Withdrawal', -20], ['Deposit', 20]]);
 assert.throws(() => context.normalizeEtoroSheets([[['Date', 'Close'], ['2025-02-06', 5]]]), /No eToro transactions/);
+
+const mfTransactionColumns = ['AMC Name', 'Scheme Name', 'Folio Number', 'ISIN', 'Transaction Date', 'Transaction Description',
+  'Transaction Amount (INR)', 'Units', 'NAV (INR)', 'Balance Units', 'Transaction Reference'];
+const alphaIsin = 'INF000000001', betaIsin = 'INF000000002';
+const mfHoldings = [
+  ['Portfolio summary as on: 29-Feb-2024'],
+  ['AMC Name', 'Scheme Name', 'ISIN', 'Units', 'Invested Value (INR)', 'Current Value (INR)'],
+  ['Sample AMC', 'Sample Total Market Fund - Direct Growth', alphaIsin, 80, '₹8,000', '₹9,600'],
+  ['Sample AMC', 'Grand Total', '', 80, 8000, 9600]
+];
+const mfTrades = [
+  ['Detailed CAS 01-Jan-2024 to 29-Feb-2024'], mfTransactionColumns,
+  ['Sample AMC', 'Sample Total Market Fund - Direct Growth', '101 / 0', alphaIsin, '10-Jan-2024', 'SIP - Purchase', '₹10,000', 100, 100, 100, 'P1'],
+  ['', '', '', '', '01/02/2024', 'Switch Out', '(2,200)', -20, 110, 80, 'S1'],
+  ['Sample AMC', 'Sample Bond Fund - Direct Growth', '102/0', betaIsin, '01/02/2024', 'Switch In', 2200, 20, 110, 20, 'S2'],
+  ['', '', '', '', Date.UTC(2024, 1, 12) / 86400000 + 25569, 'Redemption - SWP', -2400, -20, 120, 0, 'R1'],
+  ['Sample AMC', 'Sample Total Market Fund - Direct Growth', '101/0', alphaIsin, '14-Feb-2024', 'Stamp Duty', .5, '', 0, 80, 'F1'],
+  ['', '', '', '', '20-Feb-2024', 'SIP Rejected', 500, '', '', 80, 'X1'],
+  ['', '', '', '', '21-Feb-2024', 'Purchase', 500, 5, '0.0000', 80, 'X3'],
+  ['', '', '', '', '22-Feb-2024', 'Switch Out', 500, -5, 0, 80, 'X4']
+];
+const mfResult = context.normalizeMfCentralSheets([mfHoldings, mfTrades]);
+assert.equal(mfResult.out.length, 5);
+assert.equal(mfResult.skipped, 4);
+const mfTradesInLedger = mfResult.out.filter(record => /^(BUY|SELL)$/.test(record.type));
+assert.deepEqual(Array.from(mfTradesInLedger, record => [record.type, record.date, record.quantity]),
+  [['BUY', '2024-01-10', 100], ['SELL', '2024-02-01', 20], ['BUY', '2024-02-01', 20], ['SELL', '2024-02-12', 20]]);
+assert(mfResult.out.every(record => record.currency === 'INR'));
+const mfPositions = context.reconstructPositions(mfResult.out, []);
+assert.equal(mfPositions.positions.length, 1);
+assert.equal(mfPositions.positions[0].value, 9600);
+assert.equal(mfPositions.positions[0].priceSeries, alphaIsin);
+assert.equal(mfPositions.saleBasis.get(mfTradesInLedger[3]), 2200);
+const [mfClosing] = mfResult.out.filter(record => record.type === 'OpenPosition');
+assert.equal(mfClosing.date, '2024-02-29');
+assert.equal(mfClosing.fields.accountLabel, 'Folio 101/0 · Sample AMC');
+assert(mfResult.out.every(record => record.type !== 'Fee' && record.fee === ''));
+const zeroNav = context.normalizeMfCentralSheets([[mfTransactionColumns, mfTrades[6]]]);
+assert.equal(zeroNav.out.length, 0);
+assert.equal(zeroNav.skipped, 1);
+const defaultMfFlows = analyze(mfResult.out);
+assert.equal(defaultMfFlows.unresolvedDates.length, 0);
+near(defaultMfFlows.externalFlows[0].amount, 10000 / 101.6860);
+near(defaultMfFlows.externalFlows[1].amount, -2400 / 101.6860);
+context.prices['FX:INR'] = {'2024-01-01': .01};
+assert.deepEqual(Array.from(analyze(mfResult.out).externalFlows, flow => flow.amount), [100, -24]);
+const mfScope = context.recordsForAccount(mfResult.out, 'MFCentral|MF');
+assert.equal(mfScope.length, mfResult.out.length);
+assert.deepEqual(Array.from(analyze(mfScope).externalFlows, flow => flow.amount), [100, -24]);
+const partialMf = context.normalizeMfCentralSheets([[mfTransactionColumns,
+  ['Sample AMC', 'Sample Bond Fund - Direct Growth', '102/0', betaIsin, '03-Feb-2024', 'Redemption', 1000, -10, 100, 25, 'R2']]]).out;
+assert.equal(partialMf[0].quantity, 35);
+assert.equal(reconstruct(partialMf)[0].units, 25);
+assert(Number.isNaN(reconstruct(partialMf)[0].cost));
+const {monthlyRealizedPnl, rateLookup} = context.window.portfolioFlowTools;
+const realize = (records, from, to) => monthlyRealizedPnl(records,
+  context.reconstructPositions(records, [], rateLookup(records)), from, to);
+const [mfRealized] = realize(mfScope);
+assert.equal(mfRealized.amounts[0], 0);
+assert.equal(mfRealized.amounts[1], 4); // Both the partial switch-out and the redemption realize gains.
+assert.equal(mfRealized.amounts[4], 0);
+assert.equal(mfRealized.yearTotal, 4);
+const [missingRealized] = realize(partialMf);
+assert.equal(missingRealized.amounts[1], 0);
+assert.equal(missingRealized.yearTotal, 0);
+const unmatchedMfSale = {...mfTradesInLedger[3], symbol: 'Unmatched Fund', fields: {...mfTradesInLedger[3].fields,
+  isin: 'INF000000099', conid: 'INF000000099'}};
+const [partiallyMeasuredRealized] = realize([...mfScope, unmatchedMfSale]);
+assert.equal(partiallyMeasuredRealized.amounts[1], 4);
+assert.equal(partiallyMeasuredRealized.yearTotal, 4);
+assert.equal(realize(mfScope, '2024-02-02')[0].amounts[1], 2);
+near(realize(revolut)[0].amounts[8], 2.68);
+const etoroScope = context.recordsForAccount(etoroRecords, 'eToro|EToro');
+assert.equal(etoroScope.length, etoroRecords.length);
+assert.equal(realize(etoroScope)[0].amounts[1], 18);
+const etoroReported = context.normalizeEtoroSheets([[etoroClosed[0].concat('Profit(EUR)'), etoroClosed[1].concat(17.75)]]).out;
+assert.equal(realize(etoroReported)[0].amounts[1], 17.75);
+assert.equal(context.mfCentralDate('31-Feb-2024'), '');
+assert.throws(() => context.normalizeMfCentralSheets([[['Date', 'Close'], ['2024-02-06', 5]]]), /No MFCentral records/);
+
+const switchColumns = ['Transaction Type', ...mfTransactionColumns];
+const switchesWithDescriptions = [
+  switchColumns,
+  ['R', 'Sample AMC', 'Growth Fund', '200', alphaIsin, '01-Jan-2024', 'Redemption', 10000, 100, 100, 100, 'P2'],
+  ['Switch', '', '', '', '', '01-Feb-2024', 'Switch In (IDCW)', '₹ (2,200)', -20, 110, 80, 'S3'],
+  ['Switch', 'Sample AMC', 'Payout Fund', '200', betaIsin, '01-Feb-2024', 'Switch Over In from Payout Option', '', 20, 110, 20, 'S4'],
+  ['SWO', '', '', '', '', '01-Mar-2024', '', 200, '', '', '', 'S5'],
+  ['SWI', '', '', '', '', '01-Apr-2024', '', '', 1, '', 21, 'S6'],
+  ['SWI', '', '', '', '', '02-Apr-2024', 'Cancelled', 100, 1, 0, 21, 'X2'],
+];
+const switchResult = context.normalizeMfCentralSheets([switchesWithDescriptions]);
+assert.equal(switchResult.skipped, 2);
+assert.deepEqual(Array.from(switchResult.out, record => [record.type, record.quantity, record.amount, record.fields.mfCashFlow]), [
+  ['BUY', 100, -10000, 'deposit'], ['SELL', 20, 2200, 'switch-out'], ['BUY', 20, -2200, 'switch-in'],
+  ['BUY', 1, '', 'switch-in']
+]);
+assert.equal(context.restoreMfCentralSwitch(switchResult.out[1]).type, 'SELL');
+assert(switchResult.out[2].fields.description.includes('Switch Over In'));
+assert.equal(reconstruct(switchResult.out).find(holding => holding.symbol === 'Growth Fund').units, 80);
+assert.equal(realize(switchResult.out)[0].amounts[1], 2);
+const formerlyMisclassified = {...switchResult.out[2], type: 'SELL', amount: 2200,
+  fields: {...switchResult.out[2].fields, mfCashFlow: 'switch-out', netCash: 2200}};
+delete formerlyMisclassified.fields.mfSignedUnits;
+const correctedSwitch = context.restoreMfCentralSwitch(formerlyMisclassified);
+assert.equal(correctedSwitch.type, 'BUY');
+assert.equal(correctedSwitch.amount, -2200);
+assert.equal(correctedSwitch.fields.netCash, -2200);
+assert.equal(correctedSwitch.fields.mfCashFlow, 'switch-in');
+
+const switchedFunds = context.normalizeMfCentralSheets([[switchColumns,
+  ['Purchase', 'Sample AMC', 'Source Fund', '301', alphaIsin, '01-Jan-2024', '', 1000, 10, 100, 10, 'P3'],
+  ['STPOUT', '', '', '', '', '31-Jan-2024', 'Redemption', -1200, -10, 120, 0, 'S7'],
+  ['SwitchIn', 'Sample AMC', 'Destination A', '301', betaIsin, '01-Feb-2024', 'Purchase', 900, 9, 100, 9, 'S7'],
+  ['Switch In', 'Sample AMC', 'Destination B', '302', 'INF000000003', '02-Feb-2024', '', 290, 2, 145, 2, 'S7'],
+  ['Redemption', '', '', '', '', '01-Mar-2024', '', 300, -2, 150, 0, 'R3']
+]]).out;
+assert.deepEqual(Array.from(switchedFunds, record => record.type), ['BUY', 'SELL', 'BUY', 'BUY', 'SELL']);
+const switchCash = analyze(context.recordsForAccount(switchedFunds, 'MFCentral|MF'));
+assert.deepEqual(Array.from(switchCash.externalFlows, flow => [flow.date, flow.amount]), [['2024-01-01', 10], ['2024-03-01', -3]]);
+assert.equal(switchCash.unresolvedDates.length, 0);
+assert.equal(positionTransfers(switchedFunds).length, 0);
+const [switchCashMonths] = context.window.portfolioFlowTools.monthlyNetCashFlows(switchedFunds, switchCash);
+assert.deepEqual(Array.from(switchCashMonths.amounts.slice(0, 3)), [10, 0, -3]);
+const [switchRealized] = realize(switchedFunds);
+near(switchRealized.amounts[0], 2);
+near(switchRealized.amounts[1], 0);
+near(switchRealized.amounts[2], .1);
+const [destination] = reconstruct(switchedFunds);
+assert.deepEqual([destination.symbol, destination.units, destination.cost], ['Destination A', 9, 900]);
+
+for (const leg of switchedFunds.slice(1, 4)) {
+  const single = analyze([leg]);
+  assert.equal(single.externalFlows.length + single.unresolvedDates.length, 0);
+  const legacyLeg = {...leg, fields: {...leg.fields, mfCashFlow: leg.type === 'BUY' ? 'deposit' : 'withdrawal'}};
+  const legacyFlow = analyze([legacyLeg]);
+  assert.equal(legacyFlow.externalFlows.length + legacyFlow.unresolvedDates.length, 0);
+}
+
+const unlabelledTrade = context.normalizeMfCentralSheets([[mfTransactionColumns,
+  ['Sample AMC', 'Source Fund', '301', alphaIsin, '01-Jan-2024', '', 1000, 10, 100, 10, 'A1']
+]]).out[0];
+assert.equal(unlabelledTrade.type, 'BUY');
+assert.equal(analyze([{...unlabelledTrade, fields: {...unlabelledTrade.fields, mfCashFlow: 'deposit'}}]).externalFlows.length, 0);
+
+const folioDetails = [mfTransactionColumns,
+  ['Sample AMC', 'Core Fund - Direct Growth', '64 / 0', alphaIsin, '10-Jan-2024', 'Purchase', 1000, 10, 100, 10, 'H1']];
+const folioHoldings = [
+  ['AMC Name', 'Scheme Name', 'Folio Number', 'ISIN', 'Units', 'Invested Value (INR)', 'Current Value (INR)', 'Valuation Date'],
+  ['Sample Asset Management Ltd', 'Core Fund Direct Plan Growth', '00064', alphaIsin, 10, 1000, 1200, '29-Feb-2024']
+];
+const folioRecords = context.normalizeMfCentralSheets([folioDetails, folioHoldings]).out;
+const reconciledFolio = reconstruct(folioRecords);
+assert.equal(reconciledFolio.length, 1);
+assert.deepEqual([reconciledFolio[0].units, reconciledFolio[0].cost, reconciledFolio[0].value], [10, 1000, 1200]);
+assert.deepEqual(Array.from(analyze(folioRecords).externalFlows, flow => flow.amount), [10]);
+
+const revisedSnapshot = {...folioRecords[1], amount: 1210, sourceFile: 'overlapping-cas.xlsx',
+  fields: {...folioRecords[1].fields, positionValue: 1210}};
+const [revisedFolio] = reconstruct([...folioRecords, revisedSnapshot]);
+assert.deepEqual([revisedFolio.units, revisedFolio.cost, revisedFolio.value], [10, 1000, 1210]);
+
+const secondFolio = ['Sample AMC', 'Core Fund - Direct Growth', '65', alphaIsin, '11-Jan-2024', 'Purchase', 660, 6, 110, 6, 'H2'];
+const consolidatedHolding = ['Sample Asset Management Ltd', 'Core Fund Direct Plan Growth', '', alphaIsin, 16, 1660, 1920, '29-Feb-2024'];
+const multiFolio = context.normalizeMfCentralSheets([[...folioDetails, secondFolio], [folioHoldings[0], consolidatedHolding]]).out;
+const separateFolios = reconstruct(multiFolio);
+assert.deepEqual(Array.from(separateFolios, position => [position.units, position.cost, position.value]), [[10, 1000, 1200], [6, 660, 720]]);
+
+const [legacyAggregate] = context.normalizeMfCentralSheets([[folioHoldings[0], consolidatedHolding]]).out;
+const migratedFolios = reconstruct([...multiFolio.filter(record => record.type === 'BUY'), legacyAggregate]);
+assert.deepEqual(Array.from(migratedFolios, position => [position.units, position.cost, position.value]), [[10, 1000, 1200], [6, 660, 720]]);
+
+const detailedHoldings = [folioHoldings[0], folioHoldings[1],
+  ['Sample Asset Management Ltd', 'Core Fund Direct Plan Growth', '65', alphaIsin, 6, 660, 720, '29-Feb-2024'],
+  consolidatedHolding,
+  ['Sample Asset Management Ltd', 'Grand Total (INR)', '', '', 16, 1660, 1920, '29-Feb-2024']];
+const detailedRecords = context.normalizeMfCentralSheets([detailedHoldings]).out;
+const [namedA, namedB, total] = detailedRecords;
+assert.equal(detailedRecords.length, 3);
+assert.equal(total.fields.accountLabel, 'MFCentral');
+assert.deepEqual(Array.from(reconstruct(detailedRecords), position => position.units), [10, 6]);
+
+const misplacedTotal = {...total, fields: {...total.fields, accountLabel: namedB.fields.accountLabel}};
+assert.deepEqual(Array.from(reconstruct([namedA, namedB, misplacedTotal]), position => [position.units, position.cost]), [[10, 1000], [6, 660]]);
+const olderTotal = {...total, date: '2024-02-01'};
+assert.deepEqual(Array.from(reconstruct([olderTotal, namedA, namedB]), position => [position.units, position.value]), [[10, 1200], [6, 720]]);
+
+const switchOriginal = switchedFunds[2];
+const switchCopy = {...switchOriginal, symbol: 'Destination A - renamed', amount: -900.01, sourceFile: 'overlap.xlsx',
+  fields: {...switchOriginal.fields, accountLabel: 'Folio 00301/0 · Renamed fund house'}};
+const tradeHistory = context.uniqueMfCentralTrades([...switchedFunds, switchCopy]);
+assert.equal(tradeHistory.length, switchedFunds.length);
+assert.deepEqual(Array.from(reconstruct(tradeHistory), position => [position.units, position.cost]), [[9, 900]]);
+assert.deepEqual(Array.from(analyze(tradeHistory).externalFlows, flow => flow.amount), [10, -3]);
+
+const reversedSameDay = [mfTransactionColumns,
+  ['Sample AMC', 'Core Fund', '64', alphaIsin, '10-Jan-2024', 'SIP', 200, 2, 100, 102, 'B2'],
+  ['Sample AMC', 'Core Fund', '64', alphaIsin, '10-Jan-2024', 'Purchase', 10000, 100, 100, 100, 'B1']];
+const orderedBalances = context.normalizeMfCentralSheets([reversedSameDay]).out;
+assert.deepEqual(Array.from(orderedBalances, record => record.fields.transactionID), ['B1', 'B2']);
+const countFromBalance = reconstruct(orderedBalances.slice().reverse())[0];
+assert.deepEqual([countFromBalance.units, countFromBalance.cost], [102, 10200]);
+assert.deepEqual(Array.from(analyze(orderedBalances).externalFlows, flow => flow.amount), [100, 2]);
+
+const phantomOpening = {...folioRecords[1], date: '2024-01-09', quantity: 100, amount: '',
+  fields: {accountLabel: 'Folio 64', conid: alphaIsin, partialSnapshot: true, periodBoundary: true}};
+const correctedOpening = reconstruct([phantomOpening, ...orderedBalances])[0];
+assert.deepEqual([correctedOpening.units, correctedOpening.cost], [102, 10200]);
+
+const ambiguousBalance = context.normalizeMfCentralSheets([[[...mfTransactionColumns.slice(0, 9), 'Balance', 'Transaction Reference'],
+  ['Sample AMC', 'Core Fund', '64', alphaIsin, '10-Jan-2024', 'Purchase', 10000, 100, 100, 10000, 'B3']]]).out;
+assert.equal(ambiguousBalance.length, 1);
+assert.equal(reconstruct(ambiguousBalance)[0].units, 100);
+
+const closingBalance = context.normalizeMfCentralSheets([[folioHoldings[0].concat('Closing Units'), folioHoldings[1].concat(7)]]).out;
+assert.equal(reconstruct(closingBalance)[0].units, 7);
+
+const missingHistory = context.normalizeMfCentralSheets([[mfTransactionColumns, reversedSameDay[2],
+  ['Sample AMC', 'Core Fund', '64', alphaIsin, '03-Feb-2024', 'Redemption', 5000, -50, 100, 0, 'C1']]]).out;
+const closedFromReportedBalance = context.reconstructPositions(missingHistory, []);
+assert.equal(closedFromReportedBalance.positions.length, 0);
+assert(Number.isNaN(closedFromReportedBalance.saleBasis.get(missingHistory[1])));
+
+const transactionMirror = [mfTransactionColumns,
+  ['Sample AMC', 'Core Fund', '64', alphaIsin, '10-Jan-2024', 'Allotted units', 10000, 100, 100, '', '']];
+const namedDetails = context.normalizeMfCentralSheets([transactionMirror, reversedSameDay], false,
+  ['Activity Summary', 'Transaction Details']);
+assert.equal(namedDetails.out.length, 2);
+assert.equal(reconstruct(namedDetails.out)[0].units, 102);
+
+const datedHolding = [
+  ['AMC Name', 'Scheme Name', 'Folio Number', 'ISIN', 'Units', 'Date', 'Type', 'NAV', 'Current Value'],
+  ['Sample AMC', 'Core Fund', '64', alphaIsin, 102, '19-Jan-2024', 'Growth', 110, 11220]
+];
+const withDatedHolding = context.normalizeMfCentralSheets([transactionMirror, reversedSameDay, datedHolding], false,
+  ['Activity Summary', 'Transaction Details', 'Portfolio Holdings']);
+assert.equal(withDatedHolding.out.length, 3);
+const [datedPosition] = reconstruct(withDatedHolding.out);
+assert.deepEqual([datedPosition.units, datedPosition.cost, datedPosition.value], [102, 10200, 11220]);
+
+const reportedCasHoldings = [
+  ['Scheme Name', 'AMC Name', 'Category', 'Folio No.', 'Invested Value', 'Current Value', 'Returns', 'Units'],
+  ['Fund Alpha - Direct Plan - Growth', 'Sample AMC', 'Debt', '101', 7997, 8651.42, 654.42, 400.900],
+  ['Fund Beta - Direct Plan - Growth', 'Other AMC', 'Equity', '202', 4767.25, 5580.08, 812.83, 321.539],
+  ['', '', 'Total', '', 12764.25, 14231.50, 1467.25, 722.439]
+];
+const higherTradeTotals = [mfTransactionColumns,
+  ['Sample AMC', 'Fund Alpha - Direct Growth', '101/21', alphaIsin, '10-Jan-2024', 'Purchase', 224000, 11000, 20.36, '', 'T1'],
+  ['Other AMC', 'Fund Beta - Direct Growth', '202/53', betaIsin, '11-Jan-2024', 'Purchase', 305000, 20000, 15.25, '', 'T2'],
+  ['Other AMC', 'Old Fund', '999', 'INF000000003', '11-Jan-2024', 'Purchase', 500, 5, 100, '', 'T3']];
+const fromReportedHoldings = context.normalizeMfCentralSheets([reportedCasHoldings, higherTradeTotals], false,
+  ['Portfolio Details', 'Transaction Details']).out;
+const staleSameDateSnapshot = {...fromReportedHoldings[0], date: '2024-01-11', type: 'OpenPosition',
+  fields: {...fromReportedHoldings[0].fields, partialSnapshot: true, positionValue: 224000}};
+const separateBook = {...fromReportedHoldings[0], sourceFile: 'other-statement.xlsx', symbol: 'Other statement fund', quantity: 2, amount: -80,
+  fields: {...fromReportedHoldings[0].fields, accountLabel: 'Folio 876', conid: 'INF000000004', tradePrice: 40, netCash: -80}};
+const reportedPositions = reconstruct([separateBook, staleSameDateSnapshot, ...fromReportedHoldings]);
+assert.deepEqual(Array.from(reportedPositions, ({units, cost, value}) => [units, cost, value]),
+  [[2, 80, NaN], [400.900, 7997, 8651.42], [321.539, 4767.25, 5580.08]]);
+assert.deepEqual(Array.from(reportedPositions.filter(position => position.mfPortfolioDetails), position => position.reportedPnl),
+  [654.42, 812.83]);
+const nextTrade = {...fromReportedHoldings[0], date: '2024-01-12', symbol: reportedCasHoldings[1][0], quantity: 2, amount: -40,
+  fields: {...fromReportedHoldings[0].fields, accountLabel: 'Folio 101', tradePrice: 20, netCash: -40}};
+const updatedPosition = reconstruct([...fromReportedHoldings, nextTrade]).find(position => position.symbol === nextTrade.symbol);
+near(updatedPosition.units, 402.9);
+assert.equal(updatedPosition.cost, 8037);
+
+const conflictingFolioSuffix = {...fromReportedHoldings[0], fields: {...fromReportedHoldings[0].fields, accountLabel: 'Folio 101/22 · Sample AMC'}};
+const unrelatedBase = {...fromReportedHoldings[0], fields: {...fromReportedHoldings[0].fields, accountLabel: 'Folio 101 · Sample AMC'}};
+const suffixIdentities = context.mfCentralPositionIdentities([...fromReportedHoldings, conflictingFolioSuffix, unrelatedBase]);
+assert.equal(suffixIdentities.get(unrelatedBase).folio, '101');
+assert.equal(suffixIdentities.get(conflictingFolioSuffix).folio, '101/22');
+
+const unnamedTrade = ['Sample AMC', 'Trade alias missing folio', '', 'INF000000006', '11-Jan-2024', 'Switch In', '', 25000, '', '', 'T4'];
+const missingValueReport = [reportedCasHoldings[0], reportedCasHoldings[1],
+  reportedCasHoldings[2].map((cell, index) => index === 5 ? '' : cell)];
+const unnamedSheet = context.normalizeMfCentralSheets([missingValueReport, [...higherTradeTotals, unnamedTrade]]).out;
+const reportPositions = reconstruct(unnamedSheet);
+assert.deepEqual(Array.from(reportPositions, ({units, value}) => [units, value]), [[400.9, 8651.42], [321.539, 5580.08]]);
+assert(unnamedSheet.some(record => record.fields.transactionID === 'T4'));
 console.log('Position, basis and account transfer regression checks passed.');

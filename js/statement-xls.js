@@ -129,13 +129,22 @@ function readBiffWorkbook(bytes) {
   if (stream.length < 8 || view.getUint16(0, true) !== 0x0809 || view.getUint16(4, true) !== 0x0600) {
     throw new Error('This XLS version is unsupported. Use an Excel 97–2003 workbook or XLSX.');
   }
-  const offsets = [];
+  const offsets = [], sheetNames = [];
   const stringChunks = [];
   let accumulating = false, date1904 = false;
   for (const record of records(0)) {
     const {id, data} = record;
     if (id === 0x002f) throw new Error('Password-protected XLS files are unsupported.');
-    if (id === 0x0085 && data.getUint8(5) === 0) offsets.push(data.getUint32(0, true));
+    if (id === 0x0085 && data.getUint8(5) === 0) {
+      offsets.push(data.getUint32(0, true));
+      const length = data.getUint8(6), wide = data.getUint8(7) & 1;
+      let name = '';
+      for (let index = 0; index < length; index++) {
+        const at = 8 + index * (wide ? 2 : 1);
+        name += String.fromCharCode(wide ? data.getUint16(at, true) : data.getUint8(at));
+      }
+      sheetNames.push(name);
+    }
     if (id === 0x0022) date1904 = data.getUint16(0, true) !== 0;
     accumulating = id === 0x00fc || (id === 0x003c && accumulating);
     if (accumulating) stringChunks.push(record.bytes);
@@ -178,5 +187,5 @@ function readBiffWorkbook(bytes) {
     }
     return rows.filter(Boolean);
   });
-  return {sheets, date1904};
+  return {sheets, sheetNames, date1904};
 }

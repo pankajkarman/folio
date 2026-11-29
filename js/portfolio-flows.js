@@ -101,7 +101,8 @@
       if (currency === 'EUR') return 1;
       const uploadedRate = valueAtOrBefore(prices[`FX:${currency}`], date);
       if (uploadedRate > 0) return uploadedRate;
-      return historyValueAt(history.get(currency) || [], date);
+      const reportedRate = historyValueAt(history.get(currency) || [], date);
+      return reportedRate > 0 ? reportedRate : currency === 'INR' ? mfEuroPerInr() : NaN;
     };
     if (cache) cache.rates = {records, lookup};
     return lookup;
@@ -230,8 +231,8 @@
     const requested = options.account || accountScopes.get(records)?.account;
     const scope = requested === 'all' ? undefined : requested;
     records = fullLedger(records);
-    const external = [];
-    const unresolved = [];
+    const {flows: external, unresolvedDates: unresolved} = records.some(record => record.broker === mfCentralBroker)
+      ? mfCentralCapitalFlows(records, scope, rateLookup(records)) : {flows: [], unresolvedDates: []};
     let internalTransferLegs = 0;
     for (const pair of reportedTransfers(records)) {
       const inLedger = pair.filter(leg => leg.inLedger);
@@ -243,7 +244,7 @@
       // between those dates. Both entries cancel over the complete move.
       const transitValue = !scope && inLedger.length === 2 ? inLedger.find(leg => leg.side === 'OUT').value : undefined;
       for (const leg of pair) {
-        if (scope ? !sameAccount(leg.record.broker + '|' + leg.account, scope) : !leg.inLedger) continue;
+        if (scope ? !sameAccount(portfolioAccountKey(leg.record.broker, leg.account), scope) : !leg.inLedger) continue;
         const value = transitValue ?? leg.value;
         if (Number.isFinite(value)) external.push({date: leg.date, amount: leg.side === 'OUT' ? -value : value});
         else unresolved.push(leg.date);
@@ -252,23 +253,68 @@
     return {twrFlows: external, externalFlows: external, internalTransferLegs, unresolvedTransfers: unresolved.length, unresolvedDates: unresolved};
   };
 
-  const monthlyNetCashFlows = (records, analysis) => {
+  const monthlyAmounts = (addEntries, emptyMonth) => {
     const months = new Map();
     const recordMonth = (date, amount) => {
       const month = date.slice(0, 7);
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return;
       months.set(month, (months.get(month) ?? 0) + amount);
     };
+    addEntries(recordMonth);
+    const years = [...new Set([...months.keys()].map(month => month.slice(0, 4)))].sort().reverse();
+    return years.map(year => {
+      const amounts = Array.from({length: 12}, (_, month) =>
+        months.get(`${year}-${String(month + 1).padStart(2, '0')}`) ?? emptyMonth);
+      return {year, amounts, yearTotal: sum(amounts.filter(amount => amount !== undefined))};
+    });
+  };
+
+  const monthlyNetCashFlows = (records, analysis) => monthlyAmounts(recordMonth => {
     records.forEach(record => {
       if (!record.fields?.periodBoundary) recordMonth(day(record.date), 0);
     });
     analysis.externalFlows.forEach(flow => recordMonth(flow.date, flow.amount));
     analysis.unresolvedDates.forEach(date => recordMonth(date, NaN));
-    const years = [...new Set([...months.keys()].map(month => month.slice(0, 4)))].sort().reverse();
-    return years.map(year => {
-      const amounts = Array.from({length: 12}, (_, month) => months.get(`${year}-${String(month + 1).padStart(2, '0')}`));
-      return {year, amounts, yearTotal: sum(amounts.filter(amount => amount !== undefined))};
-    });
+  });
+
+  const realizedBrokers = new Set(['Revolut', 'eToro', 'MFCentral']);
+  const realizedSale = record => /^(sell\b|position closed\b|close position\b)/i.test(record.type);
+  const realizedSalePnl = (record, inventory, rateAt) => {
+    const fields = record.fields || {};
+    const reportedEur = n(fields.fifoPnlRealizedInBase);
+    if (Number.isFinite(reportedEur)) return reportedEur;
+    const date = day(record.date);
+    const direct = n(fields.fxRateToBase);
+    const baseRate = rateAt(fields.baseCurrency || 'EUR', date);
+    const rate = record.currency === 'EUR' ? 1 : direct > 0 && baseRate > 0 ? direct * baseRate : rateAt(record.currency, date);
+    if (!(rate > 0)) return NaN;
+    const reported = n(fields.fifoPnlRealized);
+    if (Number.isFinite(reported)) return reported * rate;
+    // Some eToro CSVs label the realized gain itself as the closing amount.
+    if (record.type.toLowerCase() !== 'sell' && !record.fields?.netCash) return NaN;
+    let proceeds = n(fields.netCash);
+    if (!Number.isFinite(proceeds)) proceeds = Math.abs(n(record.amount));
+    if (!Number.isFinite(proceeds)) {
+      const fee = !fields.ibCommissionCurrency || fields.ibCommissionCurrency === record.currency ? n(record.fee) : NaN;
+      proceeds = Math.abs(n(record.quantity)) * n(fields.tradePrice) * (n(fields.multiplier) || 1) - (Math.abs(fee) || 0);
+    }
+    if (record.broker === 'Revolut') return proceeds * rate - inventory.saleBasisInBase.get(record);
+    const statedCost = n(fields.costBasis);
+    const cost = Number.isFinite(statedCost) ? Math.abs(statedCost) : inventory.saleBasis.get(record);
+    return (proceeds - cost) * rate;
+  };
+
+  const monthlyRealizedPnl = (records, inventory, from = '', to = '9999-12-31') => {
+    const rateAt = rateLookup(fullLedger(records));
+    return monthlyAmounts(recordMonth => {
+      for (const record of records) {
+        if (!realizedBrokers.has(record.broker) || record.fields?.periodBoundary) continue;
+        const date = day(record.date);
+        if (date < from || date > to) continue;
+        const pnl = realizedSale(record) ? realizedSalePnl(record, inventory, rateAt) : 0;
+        recordMonth(date, Number.isFinite(pnl) ? pnl : 0);
+      }
+    }, 0);
   };
 
   const positionTransfers = records => reportedTransfers(fullLedger(records)).flatMap(pair => pair.flatMap(leg => {
@@ -468,7 +514,7 @@
   };
 
   window.portfolioFlowTools = {analyze, positionTransfers, performanceForNav, rateLookup, drawdownSeries,
-    returnRiskMetrics, moneyWeighted, benchmarkWithFlows, lastMeasuredSpan, monthlyNetCashFlows};
+    returnRiskMetrics, moneyWeighted, benchmarkWithFlows, lastMeasuredSpan, monthlyNetCashFlows, monthlyRealizedPnl};
 
   const previousModel = analyticsModel;
   analyticsModel = range => {

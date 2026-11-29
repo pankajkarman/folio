@@ -96,7 +96,7 @@ async function readOpenXmlWorkbook(bytes) {
   const stringsRel = rels.find(element => element.getAttribute('Type')?.endsWith('/sharedStrings'));
   const strings = stringsRel ? workbookElements(await readXml(workbookPart(path, stringsRel.getAttribute('Target'))), 'si').map(richText) : [];
   const date1904 = /^(1|true)$/i.test(workbookElements(workbook, 'workbookPr')[0]?.getAttribute('date1904') || '');
-  const sheets = [];
+  const sheets = [], sheetNames = [];
   for (const sheet of workbookElements(workbook, 'sheet')) {
     const rel = byId.get(workbookAttribute(sheet, 'id'));
     if (!rel?.getAttribute('Type')?.endsWith('/worksheet')) continue;
@@ -123,15 +123,17 @@ async function readOpenXmlWorkbook(bytes) {
       return row;
     });
     sheets.push(rows);
+    sheetNames.push(sheet.getAttribute('name') || '');
   }
-  return {sheets, date1904};
+  return {sheets, sheetNames, date1904};
 }
 
 function readTextWorkbook(text) {
   if (/<(?:[\w.-]+:)?Workbook[\s>]/i.test(text) && /urn:schemas-microsoft-com:office:spreadsheet/i.test(text)) {
     const doc = statementXml(text);
     if (doc.documentElement.localName !== 'Workbook') throw new Error('Invalid Excel XML workbook.');
-    const sheets = workbookElements(doc, 'Worksheet').map(sheet => workbookElements(sheet, 'Row').map(element => {
+    const worksheets = workbookElements(doc, 'Worksheet');
+    const sheets = worksheets.map(sheet => workbookElements(sheet, 'Row').map(element => {
       const row = [];
       let column = 0;
       for (const cell of Array.from(element.children).filter(child => child.localName === 'Cell')) {
@@ -143,7 +145,8 @@ function readTextWorkbook(text) {
       }
       return row;
     }));
-    return {sheets, date1904: workbookElements(doc, 'Date1904').length > 0};
+    return {sheets, sheetNames: worksheets.map(sheet => workbookAttribute(sheet, 'Name') || ''),
+      date1904: workbookElements(doc, 'Date1904').length > 0};
   }
   if (/<table[\s>]/i.test(text)) {
     const template = document.createElement('template');

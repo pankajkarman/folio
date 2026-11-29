@@ -73,9 +73,9 @@
   const currentHoldings = reconstruction => {
     const rates = valuationRates(fullLedger(imported));
     const positions = reconstruction.positions.map(position => {
-      const {base, baseCost, mark} = valuePosition(position, rates);
-      return {symbol: position.symbol, units: position.units, price: mark, value: base,
-        cost: baseCost, pnl: base - baseCost, currency: position.c};
+      const valued = valuePosition(position, rates);
+      return {symbol: position.symbol, units: position.units, price: valued.mark, value: valued.base,
+        cost: valued.baseCost, pnl: positionPnl(valued), currency: position.c};
     });
     const grouped = new Map();
     positions.forEach(position => {
@@ -85,6 +85,7 @@
         units: 0,
         value: 0,
         cost: 0,
+        pnl: 0,
         costComplete: true,
         currencies: new Set(),
         prices: []
@@ -92,6 +93,7 @@
       const item = grouped.get(key);
       item.units += position.units;
       item.value += position.value;
+      item.pnl += position.pnl;
       if (Number.isFinite(position.cost)) item.cost += position.cost;
       else item.costComplete = false;
       item.currencies.add(position.currency);
@@ -102,7 +104,7 @@
       units: item.units,
       value: item.value,
       cost: item.costComplete ? item.cost : NaN,
-      pnl: item.costComplete ? item.value - item.cost : NaN,
+      pnl: item.pnl,
       currency: [...item.currencies].join(', '),
       price: item.currencies.size === 1 ? item.prices[0] : NaN
     })).sort((left, right) => right.value - left.value);
@@ -175,12 +177,14 @@
     const resolveFx = createFxResolver(ledger);
     const holdings = currentHoldings(model.reconstruction);
     const holdingsValue = sum(holdings.map(item => item.value));
-    const holdingsCost = sum(holdings.map(item => item.cost));
+    const holdingsPnl = sum(holdings.map(item => item.pnl));
+    const hasFundValuation = records.every(record => record.broker === mfCentralBroker) &&
+      model.reconstruction.positions.some(position => position.confirmed && position.mfPortfolioDetails);
     const fees = feeTotal(records, resolveFx);
     const start = model.portfolio[0];
     const missingTransferValue = !Number.isFinite(model.netFlow);
-    const currentNav = model.portfolio.at(-1);
-    const absoluteReturn = model.dates.length > 1 ? model.pnl : model.dates.length ? NaN : holdingsValue - holdingsCost;
+    const currentNav = model.portfolio.at(-1) ?? (hasFundValuation ? holdingsValue : NaN);
+    const absoluteReturn = model.dates.length > 1 ? model.pnl : model.dates.length ? NaN : holdingsPnl;
     const maxPnl = Math.max(...holdings.map(item => Math.abs(item.pnl)).filter(Number.isFinite), 1);
     const holdingsTotal = finiteSum(holdings.map(item => Math.abs(item.value))) || 1;
 

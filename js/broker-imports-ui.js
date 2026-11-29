@@ -40,19 +40,27 @@
       record.fields?.periodBoundary
     ].map(value => String(value ?? '')).join('\u001f');
     commitImport.onclick = () => {
-      const seen = new Map(imported.map(record => [recordIdentity(record), record]));
+      const mfKeys = mfCentralTradeKeys([...imported, ...pending]);
+      const keyFor = record => mfKeys.get(record) || recordIdentity(record);
+      const seen = new Map(imported.map(record => [keyFor(record), record]));
       let added = 0;
       let duplicates = 0;
       let updated = 0;
       pending.forEach(record => {
-        const key = recordIdentity(record);
+        const key = keyFor(record);
         const existing = seen.get(key);
         if (existing) {
           const fields = existing.fields || (existing.fields = {});
-          const missing = ['description', 'date', 'baseCurrency', 'fifoPnlRealized', 'fifoPnlUnrealized', 'openCloseIndicator', 'multiplier']
-            .filter(field => !fields[field] && record.fields?.[field]);
+          const detailFields = ['description', 'date', 'baseCurrency', 'fifoPnlRealized', 'fifoPnlRealizedInBase', 'fifoPnlUnrealized', 'openCloseIndicator', 'multiplier'];
+          if (record.broker === mfCentralBroker) detailFields.push('mfSignedUnits', 'mfBalanceUnits', 'mfCashFlow', 'tradePrice', 'netCash', 'mfPortfolioDetails', 'mfPortfolioCutoff');
+          const missing = detailFields
+            .filter(field => (fields[field] == null || fields[field] === '') && record.fields?.[field] != null && record.fields[field] !== '');
           missing.forEach(field => { fields[field] = record.fields[field]; });
-          if (missing.length) updated += 1;
+          const amountRecovered = mfKeys.has(record) && existing.amount === '' && Number.isFinite(n(record.amount));
+          if (amountRecovered) existing.amount = record.amount;
+          const completedSnapshot = record.fields?.mfPortfolioDetails && record.fields.partialSnapshot === false && fields.partialSnapshot !== false;
+          if (completedSnapshot) fields.partialSnapshot = false;
+          if (missing.length || amountRecovered || completedSnapshot) updated += 1;
           else duplicates += 1;
           return;
         }
@@ -61,9 +69,16 @@
         added += 1;
       });
       const status = document.getElementById('importStatus');
+      let mfStatus = '';
+      if (pending.some(record => record.broker === mfCentralBroker)) {
+        const holdings = pending.filter(record => record.fields?.mfPortfolioDetails && record.symbol && n(record.quantity) > 0);
+        const valued = holdings.filter(record => Number.isFinite(n(record.fields.positionValue))).length;
+        mfStatus = holdings.length ? ` Portfolio Details supplied ${holdings.length} open holdings, ${valued} with current values.`
+          : ' No open holdings were found in Portfolio Details.';
+      }
       try {
         localStorage.setItem('folio-statements-v1', JSON.stringify(imported));
-        if (status) status.textContent = `${added} records loaded; ${duplicates} duplicates skipped.${updated ? ` Updated details for ${updated} saved records.` : ''}`;
+        if (status) status.textContent = `${added} records loaded; ${duplicates} duplicates skipped.${updated ? ` Updated details for ${updated} saved records.` : ''}${mfStatus}`;
       } catch {
         if (status) status.textContent = `${added} records loaded in memory; browser storage is full or unavailable.`;
       }

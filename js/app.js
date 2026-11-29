@@ -34,15 +34,44 @@ function plotPath(values, x, y, segmentStarts = []) {
     return `${command}${x(index)} ${y(value)}`;
   }).join(' ');
 }
-let imported=[];try{imported=(JSON.parse(localStorage.getItem('folio-statements-v1'))||[]).map(({raw,...r})=>r)}catch{};
-function parseCSV(s){s=s.replace(/^\uFEFF/,'');let delim=s.split(/\r?\n/)[0].includes(';')?';':',',rows=[],row=[],v='',q=false;for(let i=0;i<s.length;i++){let c=s[i];if(c==='"'){if(q&&s[i+1]==='"'){v+='"';i++}else q=!q}else if(!q&&c===delim){row.push(v);v=''}else if(!q&&c==='\n'){row.push(v.replace(/\r$/,''));rows.push(row);row=[];v=''}else v+=c}if(v||row.length){row.push(v.replace(/\r$/,''));rows.push(row)}return rows}
 const norm=s=>String(s??'').toLowerCase().replace(/[^a-z0-9]/g,'');
+let imported = [];
+try {
+  imported = uniqueMfCentralTrades((JSON.parse(localStorage.getItem('folio-statements-v1')) || [])
+    .filter(record => record.broker !== mfCentralBroker || (record.type !== 'Fee' &&
+      (record.type !== 'OpenPosition' || !mfCentralSummaryRow(record.symbol))))
+    .map(({raw, ...record}) => restoreMfCentralSwitch(record)));
+} catch {}
+function parseCSV(s){s=s.replace(/^\uFEFF/,'');let delim=s.split(/\r?\n/)[0].includes(';')?';':',',rows=[],row=[],v='',q=false;for(let i=0;i<s.length;i++){let c=s[i];if(c==='"'){if(q&&s[i+1]==='"'){v+='"';i++}else q=!q}else if(!q&&c===delim){row.push(v);v=''}else if(!q&&c==='\n'){row.push(v.replace(/\r$/,''));rows.push(row);row=[];v=''}else v+=c}if(v||row.length){row.push(v.replace(/\r$/,''));rows.push(row)}return rows}
+const mfRateInput = $('mfImportRate');
+if (mfInrPerEuro !== defaultMfInrPerEuro) mfRateInput.value = mfInrPerEuro;
+function syncMfRateField() {
+  const show = $('broker').value === mfCentralBroker;
+  $('mfImportRateField').hidden = !show;
+  $('mfImportRateNote').hidden = !show;
+}
+function saveMfRate() {
+  const rate = mfRateInput.valueAsNumber;
+  if (!mfRateInput.checkValidity() || !(rate > 0)) return false;
+  mfInrPerEuro = rate;
+  try { localStorage.setItem(mfRateStorageKey, String(rate)); } catch {}
+  return true;
+}
+$('broker').addEventListener('change', syncMfRateField);
+mfRateInput.addEventListener('change', () => {
+  if (saveMfRate()) refresh();
+  else mfRateInput.reportValidity();
+});
+syncMfRateField();
 async function readStatementFile(file, broker) {
   if (file.size > 10 * 1024 * 1024) throw new Error(file.name + ' exceeds the 10 MB limit');
   if (/\.xlsx?$/i.test(file.name)) {
-    if (broker !== 'eToro') throw new Error('Select eToro for Excel account statements');
-    return {...await parseEtoroWorkbook(await file.arrayBuffer()), xml: false};
+    const parse = broker === mfCentralBroker ? parseMfCentralWorkbook : broker === 'eToro' ? parseEtoroWorkbook : null;
+    if (!parse) throw new Error('Select eToro or MFCentral for Excel account statements');
+    if (broker === mfCentralBroker && !saveMfRate()) throw new Error('Enter a positive INR per €1 rate.');
+    return {...await parse(await file.arrayBuffer()), xml: false};
   }
+  if (broker === mfCentralBroker) throw new Error('Select the MFCentral CAS workbook in Excel (.xlsx or .xls).');
   const content = await file.text();
   const xml = /^\s*</.test(content) || /\.xml$/i.test(file.name);
   if (xml && broker !== 'IBKR') throw new Error('Select IBKR for Flex XML');
@@ -118,13 +147,13 @@ function reconstruct(records) {
       window.portfolioFlowTools?.rateLookup(ledger));
     if (portfolioRenderCache) portfolioRenderCache.inventory = {ledger, result: inventory};
   }
-  const positions = scope ? inventory.positions.filter(item => item.broker + '|' + item.account === scope) : inventory.positions;
+  const positions = scope ? inventory.positions.filter(item => portfolioAccountKey(item.broker, item.account) === scope) : inventory.positions;
   const cash = new Map(), nav = new Map();
   for (const row of records) {
     const isCash = row.type === 'CashReportCurrency';
     if (!isCash && row.type !== 'EquitySummaryByReportDateInBase') continue;
     const map = isCash ? cash : nav;
-    const key = JSON.stringify([ledgerAccountKey(row), row.currency, isCash ? '' : day(row.date)]);
+    const key = JSON.stringify([row.broker, ledgerAccount(row), row.currency, isCash ? '' : day(row.date)]);
     const existing = map.get(key);
     if (!existing || (day(existing.date) <= day(row.date) && (!row.fields?.periodBoundary || existing.fields?.periodBoundary))) map.set(key, row);
   }
@@ -140,6 +169,8 @@ function lookup(k,d){let a=prices[k]||{};return a[d]??NaN}function latest(k){let
 function dd(a){let v=1,h=1;return a.map(r=>{v*=1+r;h=Math.max(h,v);return v/h-1})}const cagr=a=>a.length?(1+compound(a))**(252/a.length)-1:NaN, sharpe=a=>a.length>1?(avg(a)-rf)/sd(a)*Math.sqrt(252):NaN, sortino=a=>a.length>1?(avg(a)-rf)/Math.sqrt(avg(a.map(x=>Math.min(0,x-rf)**2)))*Math.sqrt(252):NaN;
 function stats(a){let d=dd(a),s=[...a].sort((a,b)=>a-b),q=s[Math.max(0,Math.ceil(s.length*.05)-1)];return [pct(cagr(a)),num(sharpe(a)),num(sortino(a)),pct(sd(a)*Math.sqrt(252)),pct(d.length?Math.min(...d):NaN),pct(d.at(-1)),pct(avg(d)),pct(-q),pct(-avg(s.filter(x=>x<=q))),num(cagr(a)/-Math.min(...d))]}
 function accountLabel(broker, account) {
+  if (broker === mfCentralBroker) return 'MF';
+  if (broker === 'eToro' && ['Default', 'EToro'].includes(account)) return 'EToro';
   const row = imported.find(r => r.broker === broker && ledgerAccount(r) === account);
   return row?.fields?.accountLabel || (account === 'Default' ? account : 'Account ' + account);
 }
@@ -153,19 +184,22 @@ function valuationRates(records) {
   return rates;
 }
 function valuePosition(p, fx) {
-  const [price, date] = latest(p.symbol.toUpperCase());
-  const useClose = Number.isFinite(price) && (!p.date || date.replace(/-/g, '') >= p.date);
+  const [price, date] = latest(p.priceSeries || p.symbol.toUpperCase());
+  const usePortfolioDetails = p.confirmed && p.mfPortfolioDetails && Number.isFinite(p.value);
+  const useClose = !usePortfolioDetails && Number.isFinite(price) && (!p.date || date.replace(/-/g, '') >= p.date);
   const size = p.units * (p.multiplier || 1);
   const mark = useClose ? price : Number.isFinite(p.value) ? p.value / size : p.last;
-  const rate = p.c === 'EUR' ? 1 : latest('FX:' + p.c)[0] ?? fx.get(p.c);
-  const source = useClose ? 'Uploaded close ' + date : p.confirmed ? 'Statement snapshot' : 'Latest available mark';
+  const rate = p.broker === mfCentralBroker && p.c === 'INR' ? mfEuroPerInr() : p.c === 'EUR' ? 1 : latest('FX:' + p.c)[0] ?? fx.get(p.c);
+  const source = usePortfolioDetails ? 'CAS Portfolio Details' : useClose ? 'Uploaded close ' + date : p.confirmed ? 'Statement snapshot' : 'Latest available mark';
   const value = useClose ? mark * size : Number.isFinite(p.value) ? p.value : mark * size;
   const pnl = value - p.cost;
   const base = value * rate;
   if (p.broker === 'Revolut') return {...p, mark, base, basePnl: base - p.baseCost, source};
+  const useReportedPnl = usePortfolioDetails && Number.isFinite(p.reportedPnl);
   return {...p, mark, base, baseCost: p.cost * rate,
-    basePnl: (Number.isFinite(pnl) ? pnl : p.reportedPnl) * rate, source};
+    basePnl: (useReportedPnl || !Number.isFinite(pnl) ? p.reportedPnl : pnl) * rate, source, useReportedPnl};
 }
+const positionPnl = position => position.useReportedPnl ? position.basePnl : position.base - position.baseCost;
 function accountNavSeries(reconstruction, records, estimateRevolut = false) {
   const cached = portfolioRenderCache?.nav;
   if (cached && cached.records === records && cached.estimateRevolut === estimateRevolut) return cached.values;
@@ -184,7 +218,7 @@ function accountNavSeries(reconstruction, records, estimateRevolut = false) {
   if (portfolioRenderCache) portfolioRenderCache.nav = {records, values, estimateRevolut};
   return values;
 }
-function refresh(){let records=portfolioRecords(), z=reconstruct(records), fx=valuationRates(fullLedger(imported)), rows=z.positions.map(p=>valuePosition(p,fx));let valid=rows.filter(p=>Number.isFinite(p.base)),total=sum(valid.map(p=>p.base)),cost=rows.length&&rows.every(p=>Number.isFinite(p.baseCost))?sum(rows.map(p=>p.baseCost)):NaN;let cashRows=z.cash.filter(r=>r.currency&&r.currency.toUpperCase()!=='BASE_SUMMARY').map(r=>{let rate=r.currency==='EUR'?1:n(r.fields.fxRateToBase);if(!(rate>0))rate=latest('FX:'+r.currency)[0]??fx.get(r.currency);return {symbol:'Cash · '+r.currency,c:r.currency,base:n(r.fields.endingCash)*rate,raw:n(r.fields.endingCash),date:r.date,account:ledgerAccount(r),broker:r.broker};});let cashValid=cashRows.filter(r=>Number.isFinite(r.base)),cashTotal=sum(cashValid.map(r=>r.base)),cashComplete=cashRows.length>0&&cashValid.length===cashRows.length;let accountNav=accountNavSeries(z,records),latestNavDate=Object.keys(accountNav).sort().at(-1),reportedNav=accountNav[latestNavDate];let partial=!cashComplete||valid.length!==rows.length;$('cashTotal').textContent=cashValid.length?(cashComplete?'':'Partial: ')+euro(cashTotal):'Not reported';$('total').textContent=Number.isFinite(reportedNav)?euro(reportedNav):valid.length||cashValid.length?(partial?'Partial: ':'')+euro(total+cashTotal):'No valuation';if(!cashComplete)z.warnings.push('Cash report missing or FX unavailable; calculated total may be incomplete.');if(cashRows.some(r=>r.base<0))z.warnings.push('Negative cash is deducted from NAV; allocation displays absolute exposure.');$('invested').textContent=rows.length?euro(cost):'—';$('gain').textContent=valid.length===rows.length&&rows.length?euro(total-cost):'—';$('percent').textContent=pct(valid.length===rows.length&&cost?(total-cost)/cost:NaN);$('metrics').querySelector('.badge').textContent=Number.isFinite(reportedNav)?'Reported NAV · '+latestNavDate:z.cash.some(row=>row.fields.estimated)?'Securities + estimated cash':'Securities + reported cash; indicative';$('holdings').querySelector('thead').innerHTML='<tr><th>Asset</th><th>Account</th><th>Currency</th><th>Units</th><th>Cost (EUR)</th><th>Value (EUR)</th><th>Source</th></tr>';$('rows').innerHTML=rows.map(p=>'<tr>'+[p.symbol,p.broker+" · "+accountLabel(p.broker,p.account),p.c,num(p.units),euro(p.baseCost),euro(p.base),p.source].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('');$('openValue').textContent=valid.length===rows.length&&(rows.length||Number.isFinite(reportedNav))?euro(total):'—';$('openCount').textContent=rows.length+' open position rows';let groupedCash=new Map();for(const r of cashRows){let g=groupedCash.get(r.c)||{symbol:r.symbol,c:r.c,raw:0,base:0};g.raw+=r.raw;g.base+=r.base;groupedCash.set(r.c,g)}let consolidated=[...groupedCash.values()].filter(r=>!Number.isFinite(r.raw)||Math.abs(r.raw)>=.005);let allocationMap=new Map();for(const r of [...valid,...consolidated]){let g=allocationMap.get(r.symbol)||{symbol:r.symbol,base:0};g.base+=r.base;allocationMap.set(r.symbol,g)}let pos=[...allocationMap.values()].filter(p=>Number.isFinite(p.base)&&Math.abs(p.base)>=.005),t=sum(pos.map(p=>Math.abs(p.base))),end=0,stops=[];$('legend').innerHTML=pos.map((p,i)=>{let share=Math.abs(p.base)/t*100,col=colors[i%colors.length];stops.push(`${col} ${end}% ${end+share}%`);end+=share;return `<div class="legend"><span>${esc(p.symbol)}</span><b>${share.toFixed(1)}%</b></div>`}).join('');if(!rows.length)$('rows').innerHTML='<tr><td colspan="7">No open positions found.</td></tr>';if(!pos.length)$('legend').textContent='No valued securities or cash.';$('donut').style.background=stops.length?'conic-gradient('+stops.join(',')+')':'#e5e9e7';
+function refresh(){let records=portfolioRecords(), z=reconstruct(records), fx=valuationRates(fullLedger(imported)), rows=z.positions.map(p=>valuePosition(p,fx));let valid=rows.filter(p=>Number.isFinite(p.base)),total=sum(valid.map(p=>p.base)),cost=rows.length&&rows.every(p=>Number.isFinite(p.baseCost))?sum(rows.map(p=>p.baseCost)):NaN;let cashRows=z.cash.filter(r=>r.currency&&r.currency.toUpperCase()!=='BASE_SUMMARY').map(r=>{let rate=r.currency==='EUR'?1:n(r.fields.fxRateToBase);if(!(rate>0))rate=latest('FX:'+r.currency)[0]??fx.get(r.currency);return {symbol:'Cash · '+r.currency,c:r.currency,base:n(r.fields.endingCash)*rate,raw:n(r.fields.endingCash),date:r.date,account:ledgerAccount(r),broker:r.broker};});let fundsOnly=records.length>0&&records.every(record=>record.broker===mfCentralBroker);let cashValid=cashRows.filter(r=>Number.isFinite(r.base)),cashTotal=sum(cashValid.map(r=>r.base)),cashComplete=(cashRows.length>0||fundsOnly)&&cashValid.length===cashRows.length;let accountNav=accountNavSeries(z,records),latestNavDate=Object.keys(accountNav).sort().at(-1),reportedNav=accountNav[latestNavDate];let partial=!cashComplete||valid.length!==rows.length;$('cashTotal').textContent=cashValid.length?(cashComplete?'':'Partial: ')+euro(cashTotal):'Not reported';$('total').textContent=Number.isFinite(reportedNav)?euro(reportedNav):valid.length||cashValid.length?(partial?'Partial: ':'')+euro(total+cashTotal):'No valuation';if(!cashComplete)z.warnings.push('Cash report missing or FX unavailable; calculated total may be incomplete.');if(cashRows.some(r=>r.base<0))z.warnings.push('Negative cash is deducted from NAV; allocation displays absolute exposure.');$('invested').textContent=rows.length?euro(cost):'—';let openPnl=valid.length===rows.length&&rows.length?sum(rows.map(positionPnl)):NaN;$('gain').textContent=euro(openPnl);$('percent').textContent=pct(cost?openPnl/cost:NaN);$('metrics').querySelector('.badge').textContent=Number.isFinite(reportedNav)?'Reported NAV · '+latestNavDate:z.cash.some(row=>row.fields.estimated)?'Securities + estimated cash':fundsOnly?'Mutual fund holdings; indicative':'Securities + reported cash; indicative';$('holdings').querySelector('thead').innerHTML='<tr><th>Asset</th><th>Account</th><th>Currency</th><th>Units</th><th>Cost (EUR)</th><th>Value (EUR)</th><th>Source</th></tr>';$('rows').innerHTML=rows.map(p=>'<tr>'+[p.symbol,p.broker+" · "+accountLabel(p.broker,p.account),p.c,num(p.units),euro(p.baseCost),euro(p.base),p.source].map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('');$('openValue').textContent=valid.length===rows.length&&(rows.length||Number.isFinite(reportedNav))?euro(total):'—';$('openCount').textContent=rows.length+' open position rows';let groupedCash=new Map();for(const r of cashRows){let g=groupedCash.get(r.c)||{symbol:r.symbol,c:r.c,raw:0,base:0};g.raw+=r.raw;g.base+=r.base;groupedCash.set(r.c,g)}let consolidated=[...groupedCash.values()].filter(r=>!Number.isFinite(r.raw)||Math.abs(r.raw)>=.005);let allocationMap=new Map();for(const r of [...valid,...consolidated]){let g=allocationMap.get(r.symbol)||{symbol:r.symbol,base:0};g.base+=r.base;allocationMap.set(r.symbol,g)}let pos=[...allocationMap.values()].filter(p=>Number.isFinite(p.base)&&Math.abs(p.base)>=.005),t=sum(pos.map(p=>Math.abs(p.base))),end=0,stops=[];$('legend').innerHTML=pos.map((p,i)=>{let share=Math.abs(p.base)/t*100,col=colors[i%colors.length];stops.push(`${col} ${end}% ${end+share}%`);end+=share;return `<div class="legend"><span>${esc(p.symbol)}</span><b>${share.toFixed(1)}%</b></div>`}).join('');if(!rows.length)$('rows').innerHTML='<tr><td colspan="7">No open positions found.</td></tr>';if(!pos.length)$('legend').textContent='No valued securities or cash.';$('donut').style.background=stops.length?'conic-gradient('+stops.join(',')+')':'#e5e9e7';
   const nav = prices.NAV && portfolioAccount === 'all' ? prices.NAV : accountNav;
   const dates = Object.keys(nav).sort();
   const flowTools = window.portfolioFlowTools;
@@ -241,7 +275,7 @@ function refresh(){let records=portfolioRecords(), z=reconstruct(records), fx=va
     [twrLabel, pct(twr?.cumulative), pct(b.length ? compound(b) : NaN)],
     ['XIRR (annualized MWR)', pct(portfolioMwr?.annualized), pct(benchmarkMwr?.annualized)]
   );
-  let note=card('Reconciliation warnings' ,z.warnings.length?'<ul>'+z.warnings.map(w=>'<li>'+esc(w)+'</li>').join('')+'</ul>':'<p>No quantity reconciliation warnings.</p>')+'<p class="demo-note">Only imported observations. EUR base assumed for statement FX. Latest broker position snapshot takes precedence; absent symbols are treated as closed at that snapshot. Trade-only quantities assume zero opening positions; execution prices may be stale. Allocation includes cash and uses absolute exposure; negative cash reduces NAV. Reported NAV takes precedence and already includes cash. Cash balances are closing snapshots, not inferred from incomplete trade history. Account labels are stored locally; anonymize XML account IDs before import if desired. Cumulative MWR compounds XIRR from the first to the last dated capital event. Benchmark MWR invests the same opening capital and applies the same dated contributions and withdrawals at the latest available benchmark close. NAV returns assume end-of-day external flows and complete daily NAV/cash-flow coverage. Benchmark is price return; upload EUR-converted closes for currency-matched comparison. Annualization assumes daily sessions.</p>';let perf=dates.length?plot('Reported NAV',[['NAV',dates.map(d=>nav[d])]],dates,euro):'<p>Upload daily NAV CSV or include daily NAV in XML to calculate portfolio returns.</p>';$('performance').querySelector('svg').style.display='none';$('performance').querySelector('.muted').innerHTML=perf;let div={};for(let r of records.filter(r=>/dividend/i.test(r.type))){let k=day(r.date).slice(0,4)+' | '+r.symbol+' | '+r.currency;div[k]=(div[k]||0)+n(r.amount)}let info=card('Reported cash',table(['Currency','Closing cash','EUR equivalent'],consolidated.map(r=>[r.c,num(r.raw),euro(r.base)])))+card('Reported dividends',table(['Year / asset / currency','Amount'],Object.entries(div).map(([k,v])=>[k,num(v)])));let accounts=[...new Set([...rows,...cashRows].map(r=>r.broker+'|'+r.account))];let accountInfo=card('Account-wise values',table(['Account','Open securities','Cost basis','Unrealized PnL','Cash','Total'],accounts.map(k=>{let rr=rows.filter(r=>r.broker+'|'+r.account===k),cc=cashRows.filter(r=>r.broker+'|'+r.account===k),v=sum(rr.map(r=>r.base)),c=sum(rr.map(r=>r.baseCost)),cash=cc.length?sum(cc.map(r=>r.base)):NaN;let [broker,slot]=k.split('|');return {total:v+cash,cells:[broker+' · '+accountLabel(broker,slot),euro(v),euro(c),euro(v-c),euro(cash),euro(v+cash)]}}).sort((a,b)=>(Number.isFinite(b.total)?b.total:-Infinity)-(Number.isFinite(a.total)?a.total:-Infinity)).map(r=>r.cells)));let m=card('Performance & risk',table(['Metric','Portfolio',b.length?'^GSPC matched dates':'^GSPC uploaded history'],metrics));const cashFlowMonths = flowAnalysis ? flowTools.monthlyNetCashFlows(records, flowAnalysis) : [];
+  let note=card('Reconciliation warnings' ,z.warnings.length?'<ul>'+z.warnings.map(w=>'<li>'+esc(w)+'</li>').join('')+'</ul>':'<p>No quantity reconciliation warnings.</p>')+'<p class="demo-note">Only imported observations. EUR base assumed for statement FX. Latest broker position snapshot takes precedence; absent symbols are treated as closed at that snapshot. Trade-only quantities assume zero opening positions; execution prices may be stale. Allocation includes cash and uses absolute exposure; negative cash reduces NAV. Reported NAV takes precedence and already includes cash. Cash balances are closing snapshots, not inferred from incomplete trade history. Account labels are stored locally; anonymize XML account IDs before import if desired. Cumulative MWR compounds XIRR from the first to the last dated capital event. Benchmark MWR invests the same opening capital and applies the same dated contributions and withdrawals at the latest available benchmark close. NAV returns assume end-of-day external flows and complete daily NAV/cash-flow coverage. Benchmark is price return; upload EUR-converted closes for currency-matched comparison. Annualization assumes daily sessions.</p>';let perf=dates.length?plot('Reported NAV',[['NAV',dates.map(d=>nav[d])]],dates,euro):'<p>Upload daily NAV CSV or include daily NAV in XML to calculate portfolio returns.</p>';$('performance').querySelector('svg').style.display='none';$('performance').querySelector('.muted').innerHTML=perf;let div={};for(let r of records.filter(r=>/dividend/i.test(r.type))){let k=day(r.date).slice(0,4)+' | '+r.symbol+' | '+r.currency;div[k]=(div[k]||0)+n(r.amount)}let info=card('Reported cash',table(['Currency','Closing cash','EUR equivalent'],consolidated.map(r=>[r.c,num(r.raw),euro(r.base)])))+card('Reported dividends',table(['Year / asset / currency','Amount'],Object.entries(div).map(([k,v])=>[k,num(v)])));let accounts=[...new Set([...rows,...cashRows].map(r=>portfolioAccountKey(r.broker,r.account)))];let accountInfo=card('Account-wise values',table(['Account','Open securities','Cost basis','Unrealized PnL','Cash','Total'],accounts.map(k=>{let rr=rows.filter(r=>portfolioAccountKey(r.broker,r.account)===k),cc=cashRows.filter(r=>portfolioAccountKey(r.broker,r.account)===k),v=sum(rr.map(r=>r.base)),c=sum(rr.map(r=>r.baseCost)),cash=cc.length?sum(cc.map(r=>r.base)):k==='MFCentral|MF'?0:NaN;let [broker,slot]=k.split('|');return {total:v+cash,cells:[broker+' · '+accountLabel(broker,slot),euro(v),euro(c),euro(sum(rr.map(positionPnl))),euro(cash),euro(v+cash)]}}).sort((a,b)=>(Number.isFinite(b.total)?b.total:-Infinity)-(Number.isFinite(a.total)?a.total:-Infinity)).map(r=>r.cells)));let m=card('Performance & risk',table(['Metric','Portfolio',b.length?'^GSPC matched dates':'^GSPC uploaded history'],metrics));const cashFlowMonths = flowAnalysis ? flowTools.monthlyNetCashFlows(records, flowAnalysis) : [];
   $('homeAnalytics').innerHTML = info + accountInfo + m + note + overviewCashFlowHeatmap(cashFlowMonths);
 }
 const chartTip=document.createElement('div');chartTip.className='chart-tooltip';chartTip.setAttribute('role','status');document.body.append(chartTip);function showTip(e,html){chartTip.innerHTML=html;chartTip.hidden=false;let x=Math.min(e.clientX+14,innerWidth-chartTip.offsetWidth-12),y=Math.max(12,e.clientY-chartTip.offsetHeight-14);chartTip.style.transform=`translate(${x}px,${y}px)`}document.addEventListener('pointermove',e=>{let svg=e.target.closest('svg[data-chart]');if(svg){let data=svg._chartData||(svg._chartData=JSON.parse(svg.dataset.chart)),box=svg.getBoundingClientRect(),x=(e.clientX-box.left)/box.width*920,i=Math.max(0,Math.min(data.labels.length-1,Math.round((x-55)/820*(data.labels.length-1)))),cx=55+i*820/Math.max(1,data.labels.length-1);svg.querySelector('.crosshair').setAttribute('x1',cx);svg.querySelector('.crosshair').setAttribute('x2',cx);showTip(e,`<strong>${esc(data.labels[i]??'')}</strong>${data.series.map((s,j)=>`<span><i style="background:${colors[j%colors.length]}"></i>${esc(s.name)} <b>${esc(s.display[i]??'—')}</b></span>`).join('')}`);return}let donut=e.target.closest('#donut');if(donut){let rows=[...$('legend').querySelectorAll('.legend')],shares=rows.map(r=>parseFloat(r.querySelector('b')?.textContent)||0),r=donut.getBoundingClientRect(),a=(Math.atan2(e.clientY-(r.top+r.height/2),e.clientX-(r.left+r.width/2))*180/Math.PI+450)%360,p=a/3.6,total=0,i=shares.findIndex(v=>(total+=v)>=p);if(i>=0)showTip(e,`<strong>${esc(rows[i].querySelector('span')?.textContent||'Allocation')}</strong><span>Portfolio weight <b>${shares[i].toFixed(1)}%</b></span>`);return}chartTip.hidden=true});document.addEventListener('pointerleave',()=>chartTip.hidden=true,true);const tableObserver=new MutationObserver(()=>document.querySelectorAll('.scroll').forEach(el=>{if(!el.hasAttribute('tabindex')){el.tabIndex=0;el.setAttribute('role','region');el.setAttribute('aria-label','Scrollable data table')}}));tableObserver.observe(document.querySelector('main'),{childList:true,subtree:true});const metricTips=['Latest reported NAV when available; otherwise valued securities plus reported cash.','Combined value of open positions with usable prices.','Acquisition cost of reconstructed positions, converted to euros when FX is available.','Market value minus cost basis; excludes realized gains and incomplete valuations.','Latest reported closing cash across imported accounts, converted to euros.'];document.querySelectorAll('#metrics .card').forEach((el,i)=>{el.dataset.tip=metricTips[i];el.tabIndex=0});document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelector('nav .active')?.classList.remove('active');b.classList.add('active');let p=b.dataset.page;$('title').textContent=p==='Overview'?'Portfolio overview':p;$('metrics').style.display=p==='Overview'?'grid':'none';$('charts').style.display=p==='Overview'?'grid':'none';for(let [id,show] of Object.entries({holdings:['Overview','Holdings'].includes(p),transactions:p==='Transactions',analytics:p==='Analytics',homeAnalytics:p==='Overview',brokerImports:p==='Broker imports'}))$(id).hidden=!show;window.scrollTo({top:0,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})});showImports();refresh();
@@ -384,15 +418,17 @@ function exactMonthlyReturns(model, method = '') {
   });
 
   const percentageCell = (rate, annual = false) => {
-    const value = Number.isFinite(rate) ? `${rate >= 0 ? '+' : ''}${(rate * 100).toFixed(1)}%` : '—';
+    const value = `${rate > 0 ? '+' : ''}${(rate * 100).toFixed(1)}%`;
     return `<td style="${heatColor(rate, annual ? .30 : .10)}">${value}</td>`;
   };
   const rows = [...years].sort().reverse().map(year => {
     const entries = Array.from({length: 12}, (_, index) => byMonth.get(year + '-' + String(index + 1).padStart(2, '0')));
-    const rates = entries.map(entry => entry?.funded ? compound(entry.returns) : NaN);
-    const observedRates = rates.filter(Number.isFinite);
+    const rates = entries.map(entry => {
+      const rate = entry?.funded ? compound(entry.returns) : NaN;
+      return Number.isFinite(rate) ? rate : 0;
+    });
     const observedMonths = entries.filter(Boolean);
-    const yearRate = observedRates.length ? compound(observedRates) : NaN;
+    const yearRate = compound(rates);
     const yearTotal = observedMonths.length ? sum(observedMonths.map(entry => entry.pnl)) : NaN;
     return {year, rates, yearRate, amounts: entries.map(entry => entry?.pnl), yearTotal};
   });
@@ -402,7 +438,7 @@ function exactMonthlyReturns(model, method = '') {
     ${monthlyHeatmap('Monthly returns in percent', 'monthly-percentage-table', rows, percentageCells)}
     <header class="panel-head"><h3>Monthly PnL (EUR)</h3><p>Change in NAV after accounting for deposits, withdrawals, and transfers.</p></header>
     ${monthlyEuroHeatmap('Monthly PnL in euros', 'monthly-pnl-table', rows)}
-    <p class="unit-note">*Year figures cover the displayed period. EUR colors scale separately to the largest absolute monthly and yearly PnL shown.</p>`;
+    <p class="unit-note">*Year figures cover the displayed period. Unavailable percentage returns count as zero. EUR colors scale separately to the largest absolute monthly and yearly PnL shown.</p>`;
 }
 function exactTerminal() {
   return `<article class="panel terminal exact-terminal">
@@ -425,7 +461,35 @@ function exactTerminal() {
 }
 renderAnalyticsExperience=range=>{enhancedAnalyticsRender(range);let a=analyticsModel(range),sections=[...document.querySelectorAll('#analytics .report-section')],find=t=>sections.find(s=>s.querySelector('h2')?.textContent===t),terminal=find('Portfolio chart'),monthly=find('Monthly returns');if(terminal)terminal.innerHTML=`<header class="section-head"><div><h2>Portfolio chart</h2><p>Daily portfolio NAV with Bollinger Bands and momentum indicators.</p></div></header>${exactTerminal()}`;if(monthly){monthly.className='report-section exact-section';monthly.innerHTML=`<article class="panel exact-panel">${exactMonthlyReturns(a)}</article>`}};
 const exactCoreRender=renderAnalyticsExperience;function exactCalendarReturns(a){let years=[...new Set(a.rd.map(d=>d.slice(0,4)))],vals=years.map(y=>{let r=a.pr.filter((_,i)=>a.rd[i]?.startsWith(y));return r.length?compound(r):NaN}),finite=vals.filter(Number.isFinite),lo=Math.min(0,...finite),hi=Math.max(0,...finite),span=hi-lo||1,W=920,H=270,L=62,R=24,T=15,B=38,plotW=W-L-R,plotH=H-T-B,y=v=>T+(hi-v)/span*plotH,zero=y(0),step=plotW/Math.max(1,years.length),bar=Math.min(28,step*.62);return `<header class="panel-head"><h3>Calendar-year returns</h3></header><div class="plot-frame"><svg class="calendar-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Calendar-year returns bar chart">${Array.from({length:5},(_,i)=>{let v=lo+(hi-lo)*i/4,yy=y(v);return `<path d="M${L} ${yy}H${W-R}" stroke="#edf1f4"/><text x="${L-9}" y="${yy+4}" text-anchor="end">${Math.round(v*100)}%</text>`}).join('')}<path d="M${L} ${zero}H${W-R}" stroke="#b8c5cb"/>${vals.map((v,i)=>{if(!Number.isFinite(v))return '';let x=L+i*step+(step-bar)/2,yy=v>=0?y(v):zero,h=Math.max(1,Math.abs(y(v)-zero)),c=v>=0?'#087c62':'#a53045';return `<g><rect x="${x}" y="${yy}" width="${bar}" height="${h}" rx="2" fill="${c}"><title>${years[i]}: ${(v*100).toFixed(2)}%</title></rect><text x="${x+bar/2}" y="${H-16}" text-anchor="middle">${years[i]}</text></g>`}).join('')}</svg></div>`}renderAnalyticsExperience=range=>{exactCoreRender(range);let calendar=[...document.querySelectorAll('#analytics .report-section')].find(s=>s.querySelector('h2')?.textContent==='Calendar-year returns');if(calendar){calendar.className='report-section exact-section';calendar.innerHTML=`<article class="panel exact-panel">${exactCalendarReturns(analyticsModel(range))}</article>`}};
-const analyticsNav=document.querySelector('nav button[data-page="Analytics"]'),overviewNav=document.querySelector('nav button[data-page="Overview"]');if(analyticsNav&&overviewNav){analyticsNav.innerHTML='▥ &nbsp; Performance';overviewNav.after(analyticsNav)}const ledgerCard=$('importRows')?.closest('.card');if(ledgerCard){ledgerCard.hidden=true;ledgerCard.setAttribute('aria-hidden','true')}$('importRows').innerHTML='';showImports=()=>{$('importCount').textContent=imported.length+' saved transactions';$('importRows').innerHTML='';$('activity').textContent=imported.length?imported.length+' imported statement records. Open Transactions to browse them in batches of 100.':'No imported statements.'};let transactionLimit=100,transactionObserver;function transactionRecords(){return portfolioRecords().filter(r=>!['OpenPosition','CashReportCurrency','ConversionRate','EquitySummaryByReportDateInBase'].includes(r.type))}function renderTransactionBatch(reset=false){if(reset)transactionLimit=100;let records=transactionRecords(),shown=records.slice(0,transactionLimit),real=$('activity');real.innerHTML=table(['Date','Broker','Type','Asset','Quantity','Amount','Currency'],shown.map(r=>[r.date,r.broker,r.type,r.symbol,r.quantity,r.amount,r.currency]))+`<div id="transactionSentinel" class="transaction-sentinel" role="status">${shown.length<records.length?`Showing ${shown.length} of ${records.length} · scroll for more`:`${records.length} transactions shown`}</div>`;transactionObserver?.disconnect();let sentinel=$('transactionSentinel');if(shown.length<records.length&&sentinel){transactionObserver=new IntersectionObserver(entries=>{if(entries.some(x=>x.isIntersecting)){transactionLimit=Math.min(transactionLimit+100,records.length);renderTransactionBatch()}},{rootMargin:'300px 0px'});transactionObserver.observe(sentinel)}}renderTransactionBatch(true);
+const analyticsNav=document.querySelector('nav button[data-page="Analytics"]'),overviewNav=document.querySelector('nav button[data-page="Overview"]');if(analyticsNav&&overviewNav){analyticsNav.innerHTML='▥ &nbsp; Performance';overviewNav.after(analyticsNav)}const ledgerCard=$('importRows')?.closest('.card');if(ledgerCard){ledgerCard.hidden=true;ledgerCard.setAttribute('aria-hidden','true')}$('importRows').innerHTML='';showImports=()=>{$('importCount').textContent=imported.length+' saved transactions';$('importRows').innerHTML='';$('activity').textContent=imported.length?imported.length+' imported statement records. Open Transactions to browse them in batches of 100.':'No imported statements.'};let transactionLimit=100,transactionObserver;function transactionRecords(){return portfolioRecords().filter(r=>!['OpenPosition','CashReportCurrency','ConversionRate','EquitySummaryByReportDateInBase'].includes(r.type))}
+function renderTransactionBatch(reset = false) {
+  if (reset) transactionLimit = 100;
+  const records = transactionRecords();
+  const shown = records.slice(0, transactionLimit);
+  const hasFundTransactions = records.some(record => record.broker === mfCentralBroker);
+  const columns = ['Date', 'Broker', 'Type', 'Asset', 'Quantity', 'Amount', 'Currency'];
+  if (hasFundTransactions) columns.push('Description');
+  const rows = shown.map(record => {
+    const cells = [record.date, record.broker, record.type, record.symbol, record.quantity, record.amount, record.currency];
+    if (hasFundTransactions) cells.push(record.fields?.description || '');
+    return cells;
+  });
+  const status = shown.length < records.length
+    ? `Showing ${shown.length} of ${records.length} · scroll for more` : `${records.length} transactions shown`;
+  $('activity').innerHTML = table(columns, rows) + `<div id="transactionSentinel" class="transaction-sentinel" role="status">${status}</div>`;
+  transactionObserver?.disconnect();
+  const sentinel = $('transactionSentinel');
+  if (sentinel && shown.length < records.length) {
+    transactionObserver = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        transactionLimit = Math.min(transactionLimit + 100, records.length);
+        renderTransactionBatch();
+      }
+    }, {rootMargin: '300px 0px'});
+    transactionObserver.observe(sentinel);
+  }
+}
+renderTransactionBatch(true);
 
 /* Performance returns use cash-flow-adjusted TWR; NAV charts retain actual account values. */
 const navBasedAnalyticsModel=analyticsModel;

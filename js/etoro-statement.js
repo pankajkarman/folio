@@ -81,6 +81,7 @@ function normalizeEtoroSheets(sheets, date1904 = false) {
     const symbol = ticker(get(row, 'ticker', 'symbol', 'action'));
     const c = currency(row), quantity = units(row), cost = cash(row);
     const profit = amount(get(row, 'profit' + c.toLowerCase(), 'profit', 'profitloss'));
+    const profitEur = amount(row.profiteur);
     if (!id || !open || !close || !symbol || !(quantity > 0) || !(cost > 0) || !Number.isFinite(profit)) {
       skipped++;
       continue;
@@ -89,7 +90,8 @@ function normalizeEtoroSheets(sheets, date1904 = false) {
     const fields = {positionId: id, assetCategory: text(get(row, 'assettype', 'type')), inventoryExcluded: excluded};
     records.push(create(open, 'BUY', symbol, quantity, -cost, c, {...fields, tradePrice: cost / quantity}));
     records.push(create(close, 'SELL', symbol, quantity, cost + profit, c,
-      {...fields, tradePrice: (cost + profit) / quantity, costBasis: cost, fifoPnlRealized: profit}));
+      {...fields, tradePrice: (cost + profit) / quantity, costBasis: cost, fifoPnlRealized: profit,
+        ...(Number.isFinite(profitEur) ? {fifoPnlRealizedInBase: profitEur} : {})}));
     recordedCloses.add(id);
   }
 

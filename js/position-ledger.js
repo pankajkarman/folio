@@ -6,7 +6,12 @@ const ledgerAccount = record => {
   const owner = ['Transfer', 'TradeTransfer'].includes(record.type) && fields?.accountId;
   return String((owner !== '-' && owner) || fields?.accountLabel || fields?.statementSlot || 'Default');
 };
-const ledgerAccountKey = record => record.broker + '|' + ledgerAccount(record);
+const portfolioAccountKey = (broker, account) => {
+  if (broker === 'MFCentral') return 'MFCentral|MF';
+  if (broker === 'eToro' && account === 'Default') return 'eToro|EToro';
+  return `${broker}|${account}`;
+};
+const ledgerAccountKey = record => portfolioAccountKey(record.broker, ledgerAccount(record));
 const holdingSymbol = record => String(record.symbol || '').trim().toUpperCase();
 const fullLedger = records => accountScopes.get(records)?.ledger || records;
 function recordsForAccount(records, account) {
@@ -21,7 +26,7 @@ function reportedNavSeries(rows, rateAt = currency => currency === 'EUR' ? 1 : N
   const accounts = new Set();
   const daily = new Map();
   for (const row of rows) {
-    const account = ledgerAccountKey(row);
+    const account = row.broker + '|' + ledgerAccount(row);
     const date = day(row.date);
     const value = n(row.fields?.total) * rateAt(row.currency, date);
     if (!Number.isFinite(value)) continue;
@@ -43,6 +48,9 @@ function reconstructPositions(records, transferLegs, rateAt = () => NaN) {
   const transferred = new Map();
   const saleBasis = new Map();
   const saleBasisInBase = new Map();
+  const mfPositions = mfCentralPositionIdentities(records);
+  const mfPortfolioCutoffs = new Map();
+  const mfBalanceGaps = new Set();
   const timestamp = record => String(record.date).replace(/\D/g, '').padEnd(14, '0');
   const contractIds = new Map();
   const symbolKey = record => JSON.stringify([record.broker, holdingSymbol(record), record.currency]);
@@ -54,34 +62,48 @@ function reconstructPositions(records, transferLegs, rateAt = () => NaN) {
     else if (contractIds.get(key) !== id) contractIds.set(key, null);
   }
   const keyFor = (record, account) => JSON.stringify([record.broker, account, record.currency,
-    record.broker === 'eToro' && record.fields?.positionId ? record.fields.positionId :
+    mfPositions.get(record)?.scheme || (record.broker === 'eToro' && record.fields?.positionId) ||
       (record.fields?.conid !== '0' && record.fields?.conid) || contractIds.get(symbolKey(record)) || holdingSymbol(record)]);
   function position(record, account) {
     const key = keyFor(record, account);
+    const priceSeries = mfPositions.get(record)?.id || record.fields?.priceSeries;
     if (!inventory.has(key)) inventory.set(key, {broker: record.broker, account, symbol: record.symbol,
-      c: record.currency, units: 0, lots: [], last: NaN, date: '', value: NaN, confirmed: false});
+      c: record.currency, units: 0, lots: [], last: NaN, date: '', value: NaN, confirmed: false,
+      ...(priceSeries ? {priceSeries} : {})});
     return inventory.get(key);
   }
-  for (const record of records) {
+  for (const record of orderMfCentralTrades(records, mfPositions)) {
     if (record.fields?.inventoryExcluded) continue;
     const type = record.type.toLowerCase();
     const time = timestamp(record);
-    const account = ledgerAccount(record);
+    const account = mfPositions.get(record)?.account || ledgerAccount(record);
     if (type === 'openposition' && (record.symbol || record.fields?.emptySnapshot)) {
       const date = time.slice(0, 8);
       const key = JSON.stringify([record.broker, account, date]);
-      if (!snapshots.has(key)) snapshots.set(key, {broker: record.broker, account, date, groups: new Map()});
+      if (!snapshots.has(key)) snapshots.set(key, {broker: record.broker, account, date, groups: new Map(), complete: false});
+      if (!record.fields?.partialSnapshot) {
+        snapshots.get(key).complete = true;
+        if (record.fields?.mfPortfolioDetails) snapshots.get(key).portfolioDetails = true;
+      }
       if (record.fields?.emptySnapshot) continue;
       const groups = snapshots.get(key).groups;
       const asset = keyFor(record, account);
       if (!groups.has(asset)) groups.set(asset, []);
       groups.get(asset).push(record);
+      if (record.fields?.mfPortfolioCutoff) {
+        const source = record.sourceFile || '';
+        if (!mfPortfolioCutoffs.has(date)) mfPortfolioCutoffs.set(date, new Map());
+        const holdings = mfPortfolioCutoffs.get(date);
+        if (!holdings.has(source)) holdings.set(source, new Set());
+        holdings.get(source).add(asset);
+      }
     } else if (record.symbol && (type === 'buy' || type === 'sell')) {
       const quantity = Math.abs(n(record.quantity)) * (type === 'buy' ? 1 : -1);
       events.push({time, record, account, quantity});
     }
   }
   for (const snapshot of snapshots.values()) events.push({time: snapshot.date + '999999', snapshot});
+  for (const [date, portfolioCutoff] of mfPortfolioCutoffs) events.push({time: date + '999999', portfolioCutoff});
   for (const leg of transferLegs) {
     const date = leg.date.replace(/-/g, '');
     const recorded = timestamp(leg.record);
@@ -92,13 +114,71 @@ function reconstructPositions(records, transferLegs, rateAt = () => NaN) {
   events.sort((a, b) => a.time.localeCompare(b.time) || order(a) - order(b));
   const basis = lots => lots.reduce((total, lot) => total + lot.units * lot.price, 0);
   const baseBasis = lots => lots.reduce((total, lot) => total + lot.units * lot.basePrice, 0);
+  const mfSnapshotRank = ({fields}) => (fields.mfPortfolioDetails ? 8 : 0) + (Number.isFinite(n(fields.positionValue)) ? 4 : 0) +
+    (Number.isFinite(n(fields.costBasisMoney)) ? 2 : 0) + (fields.mfAggregateSnapshot ? 0 : 1);
+  const bestMfSnapshot = rows => rows.reduce((current, row) => mfSnapshotRank(row) >= mfSnapshotRank(current) ? row : current);
+  const mfSnapshotForFolio = (rows, ident, date) => {
+    if (rows.length < 2 || !ident.folio || !(ident.folios?.size > 1)) return bestMfSnapshot(rows);
+    const otherFolios = [...ident.folios].filter(folio => folio !== ident.folio).flatMap(folio => {
+      const account = `Folio ${folio}`;
+      const group = snapshots.get(JSON.stringify([mfCentralBroker, account, date]))?.groups.get(keyFor(rows[0], account));
+      return group ? [bestMfSnapshot(group)] : [];
+    });
+    const otherUnits = sum(otherFolios.map(row => n(row.quantity)));
+    if (!(otherUnits > 0)) return bestMfSnapshot(rows);
+
+    // Earlier imports could attach a blank-folio total to the preceding folio.
+    const totals = row => rows.some(detail => detail !== row && n(detail.quantity) > 0 &&
+      Math.abs(n(row.quantity) - n(detail.quantity) - otherUnits) < .001 &&
+      ['positionValue', 'costBasisMoney'].some(field =>
+        Math.abs(n(row.fields[field]) - n(detail.fields[field]) - sum(otherFolios.map(peer => n(peer.fields[field])))) < .05));
+    const individual = rows.filter(row => !totals(row));
+    return bestMfSnapshot(individual.length ? individual : rows);
+  };
   for (const event of events) {
-    if (event.snapshot) {
-      const {broker, account, date, groups} = event.snapshot;
+    if (event.portfolioCutoff) {
+      // The complete report replaces positions reconstructed from its workbook up to this date.
       for (const [key, item] of inventory) {
+        const reported = event.portfolioCutoff.get(item.sourceFile || '');
+        if (item.broker === mfCentralBroker && reported && !reported.has(key)) inventory.delete(key);
+      }
+      continue;
+    }
+    if (event.snapshot) {
+      const {broker, account, date, complete, portfolioDetails} = event.snapshot;
+      const groups = portfolioDetails ? new Map([...event.snapshot.groups].filter(([, rows]) =>
+        rows.some(row => row.fields?.mfPortfolioDetails))) : event.snapshot.groups;
+      if (complete) for (const [key, item] of inventory) {
         if (item.broker === broker && item.account === account && !groups.has(key)) inventory.delete(key);
       }
-      for (const rows of groups.values()) {
+      for (let rows of groups.values()) {
+        const ident = mfPositions.get(rows[0]);
+        if (ident) {
+          // CAS rows state the entire balance for a folio and scheme on this date.
+          const latest = mfSnapshotForFolio(rows, ident, date);
+          rows = [latest];
+          if (!latest.fields.mfPortfolioCutoff && !ident.folio && ident.folios?.size > 1) {
+            const matching = [...ident.folios].map(folio => inventory.get(keyFor(latest, `Folio ${folio}`)))
+              .filter(item => item?.units > 0);
+            if (matching.length) {
+              inventory.delete(keyFor(latest, account));
+              const units = sum(matching.map(item => item.units));
+              const value = n(latest.fields.positionValue);
+              const quantityMatches = Math.abs(units - n(latest.quantity)) < .001;
+              if (quantityMatches && Number.isFinite(value)) {
+                for (const item of matching) {
+                  if (item.date === date && Number.isFinite(item.value) && item.confirmed) continue;
+                  item.last = value / units;
+                  item.value = item.last * item.units;
+                  item.date = date;
+                }
+              } else if (!quantityMatches) {
+                warnings.push(latest.symbol + ': consolidated CAS balance does not match the individual folios.');
+              }
+              continue;
+            }
+          }
+        }
         const item = position(rows[0], account);
         const units = sum(rows.map(row => n(row.quantity)));
         const totals = rows.map(row => {
@@ -121,8 +201,24 @@ function reconstructPositions(records, transferLegs, rateAt = () => NaN) {
           item.lots = units ? [{units, price: cost / units, summary: true}] : [];
         }
         const multiplier = n(rows[0].fields.multiplier) > 0 ? n(rows[0].fields.multiplier) : item.multiplier || 1;
-        Object.assign(item, {units, value, last: value / units / multiplier, multiplier,
+        Object.assign(item, {units, value, last: !complete && !Number.isFinite(value) ? item.last : value / units / multiplier, multiplier,
           reportedPnl: sum(totals.map(row => row.pnl)), date, confirmed: true, shortReported: units < 0});
+        if (broker === mfCentralBroker) {
+          item.sourceFile = rows[0].sourceFile;
+          item.mfPortfolioDetails = !!rows[0].fields.mfPortfolioDetails;
+          if (item.mfPortfolioDetails) item.symbol = rows[0].symbol;
+        }
+        if (ident?.folio && ident.folios?.size > 1) {
+          const aggregateKey = keyFor(rows[0], 'MFCentral');
+          const aggregate = inventory.get(aggregateKey);
+          if (!aggregate) continue;
+          const reported = [...ident.folios].map(folio => inventory.get(keyFor(rows[0], `Folio ${folio}`)))
+            .filter(holding => holding?.confirmed && holding.date === date && holding.units > 0);
+          // A later folio breakdown can replace a balance previously reported only at scheme level.
+          if (reported.length > 1 && Math.abs(sum(reported.map(holding => holding.units)) - aggregate.units) < .001) {
+            inventory.delete(aggregateKey);
+          }
+        }
       }
       continue;
     }
@@ -130,6 +226,14 @@ function reconstructPositions(records, transferLegs, rateAt = () => NaN) {
     if (!Number.isFinite(quantity) || !quantity) continue;
     const item = position(record, account);
     const fields = record.fields || {};
+    if (item.broker === mfCentralBroker) item.sourceFile = record.sourceFile;
+    const reportedOpening = !transfer && item.broker === mfCentralBroker ? mfCentralOpeningUnits(record) : NaN;
+    if (Number.isFinite(reportedOpening) && Math.abs(item.units - reportedOpening) > mfCentralUnitTolerance) {
+      // A reported count corrects missing or duplicated units. Their original cost is unavailable.
+      item.units = reportedOpening;
+      item.lots = reportedOpening > epsilon ? [{units: reportedOpening, price: NaN, summary: true}] : [];
+      if (reportedOpening > epsilon) mfBalanceGaps.add(item.symbol);
+    }
     const multiplier = n(fields.multiplier) > 0 ? n(fields.multiplier) : item.multiplier || 1;
     item.multiplier = multiplier;
     let price = n(fields.tradePrice);
@@ -186,9 +290,11 @@ function reconstructPositions(records, transferLegs, rateAt = () => NaN) {
         ? Math.abs(n(record.fee)) : 0;
       const unitCost = transfer ? transferCost : price * multiplier + (Number.isFinite(n(fields.tradePrice)) ? Math.sign(quantity) * fee / size : 0);
       const lot = {units: Math.sign(quantity) * remaining, price: unitCost};
-      if (!transfer && record.broker === 'Revolut' && Number.isFinite(n(fields.netCash))) {
+      if (!transfer && (record.broker === 'Revolut' || record.broker === 'MFCentral') && Number.isFinite(n(fields.netCash))) {
         // Total Amount has the executed cash value. The displayed share price can be rounded.
         lot.price = Math.abs(n(fields.netCash)) / size;
+      }
+      if (!transfer && record.broker === 'Revolut' && Number.isFinite(n(fields.netCash))) {
         const direct = n(fields.fxRateToBase);
         const baseRate = fields.baseCurrency === 'EUR' ? 1 : rateAt(fields.baseCurrency, day(record.date));
         const rate = record.currency === 'EUR' ? 1
@@ -197,7 +303,7 @@ function reconstructPositions(records, transferLegs, rateAt = () => NaN) {
       }
       if (remaining > epsilon) item.lots.push(lot);
     }
-    item.units += quantity;
+    item.units = Number.isFinite(reportedOpening) ? n(fields.mfBalanceUnits) : item.units + quantity;
     if (Math.abs(item.units) < epsilon) inventory.delete(keyFor(record, account));
   }
   const positions = [];
@@ -211,6 +317,7 @@ function reconstructPositions(records, transferLegs, rateAt = () => NaN) {
     positions.push({...holding, cost: basis(lots), ...(item.broker === 'Revolut' ? {baseCost: baseBasis(lots)} : {})});
   }
   if (positions.some(item => !item.confirmed)) warnings.push('Positions after trades or transfers use available cost lots and the latest available mark.');
+  for (const symbol of mfBalanceGaps) warnings.push(`${symbol}: CAS unit balances reconcile the quantity. Cost basis is unavailable for unmatched units.`);
   if (records.some(record => record.fields?.inventoryExcluded)) warnings.push('eToro derivative and short trades are recorded as activity. Open valuation needs broker-reported equity.');
   if (records.some(record => /split|merger|corporate/i.test(record.type))) warnings.push('Corporate actions require reconciliation; trade-only quantities may be incomplete.');
   return {positions, saleBasis, saleBasisInBase, warnings};

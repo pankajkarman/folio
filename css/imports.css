@@ -38,6 +38,9 @@
 .local-badge,.loaded-file-count{flex:none;padding:6px 9px;border-radius:999px;background:#e5f3ee;color:#087c62;font-size:12px;font-weight:700}
 .import-fields{display:grid;grid-template-columns:minmax(140px,220px) minmax(280px,1fr);gap:14px;align-items:end}
 .import-fields label{margin:0}
+.statement-file-fields{display:flex;flex-wrap:wrap;gap:14px;align-items:start;min-width:0}
+.statement-file-fields>label:first-child{flex:1 1 215px;min-width:0}
+#mfImportRateField{flex:0 1 135px}
 .import-help,.import-preview{margin-top:16px;border-top:1px solid #e2e9ec}
 .import-help summary,.import-preview summary{padding:14px 0 4px;color:#405864;font-size:14px;font-weight:700;cursor:pointer}
 .import-help p{margin:8px 0 0;color:#617480;font-size:14px;line-height:1.6}
